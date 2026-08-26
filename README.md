@@ -4,6 +4,10 @@
 
 ![视频文字稿工作台软件界面](docs/images/software-overview.png)
 
+### AI 优化稿
+
+![AI 优化后的内容总结、章节和整理正文](docs/images/ai-optimized-transcript.png)
+
 ## Windows 桌面安装包
 
 已能构建 Windows 10/11 x64 安装包。基础安装包约 187 MiB，内含桌面程序、Python 后端、FFmpeg、FFprobe 和 yt-dlp，其他电脑不需要预装 Python、Node.js 或 FFmpeg。基础包不包含 Whisper、CUDA、Ollama 模型和 Playwright Chromium。
