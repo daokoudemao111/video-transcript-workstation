@@ -1,0 +1,20 @@
+[
+  {
+    "id": "whisper-large-v3",
+    "version": "large-v3",
+    "source": "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/main/model.bin",
+    "expectedDownloadBytes": 3000000000,
+    "expectedInstalledBytes": 3000000000,
+    "targetSubdir": "models/whisper",
+    "integrity": "sha256:pending-official-revision"
+  },
+  {
+    "id": "local-llm",
+    "version": "qwen2.5-7b-instruct-q4",
+    "source": "https://ollama.com/download/windows",
+    "expectedDownloadBytes": 5000000000,
+    "expectedInstalledBytes": 6000000000,
+    "targetSubdir": "models/ollama",
+    "integrity": "sha256:pending-release"
+  }
+]

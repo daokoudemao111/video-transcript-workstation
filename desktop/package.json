@@ -1,0 +1,22 @@
+{
+  "name": "video-transcript-workstation-desktop",
+  "version": "0.1.0",
+  "description": "抖音和 B 站视频转中文文字稿的本机桌面工作台",
+  "author": "Video Transcript Workstation",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "dist": "electron-builder --config ../packaging/electron-builder.yml"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.0",
+    "electron": "43.4.1",
+    "electron-builder": "26.15.3",
+    "typescript": "5.9.2",
+    "vitest": "3.2.4"
+  }
+}

@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+
+import httpx
+import pytest
+from app.engine_config import EngineRuntimeChoice
+from app.optimization.client import (
+    OPTIMIZATION_SCHEMA,
+    SYSTEM_PROMPT,
+    OnlineOptimizationClient,
+    OptimizationError,
+)
+from pydantic import SecretStr
+
+VALID_PAYLOAD = {
+    "summary": "总结",
+    "chapters": [
+        {
+            "start_ms": 0,
+            "end_ms": 1000,
+            "title": "开场",
+            "description": "介绍主题",
+        }
+    ],
+    "article": "整理后的正文",
+}
+VALID_JSON = json.dumps(VALID_PAYLOAD, ensure_ascii=False)
+
+
+def make_client(
+    transport: Callable[[httpx.Request], httpx.Response],
+) -> OnlineOptimizationClient:
+    config = EngineRuntimeChoice(
+        mode="api",
+        provider="openai_compatible",
+        base_url="https://api.example/v1",
+        model="demo-model",
+        api_key=SecretStr("top-secret-token"),
+    )
+    return OnlineOptimizationClient(config, httpx.Client(transport=httpx.MockTransport(transport)))
+
+
+def test_responses_success_uses_required_payload_auth_and_timeout() -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.example/v1/responses"
+        assert request.headers["Authorization"] == "Bearer top-secret-token"
+        assert request.extensions["timeout"] == {
+            "connect": 180.0,
+            "read": 180.0,
+            "write": 180.0,
+            "pool": 180.0,
+        }
+        payload = json.loads(request.content)
+        assert payload["model"] == "demo-model"
+        assert payload["input"] == [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": "input"},
+            ]
+        assert payload["text"]["format"] == {
+            "type": "json_schema",
+            "name": "optimized_transcript",
+            "schema": OPTIMIZATION_SCHEMA,
+        }
+        return httpx.Response(200, json={"output_text": VALID_JSON}, request=request)
+
+    result = make_client(transport).generate("input")
+
+    assert result.summary == "总结"
+    assert result.chapters[0].title == "开场"
+    assert result.article == "整理后的正文"
+
+
+def test_responses_nested_output_text_is_supported() -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"output": [{"content": [{"type": "output_text", "text": VALID_JSON}]}]},
+            request=request,
+        )
+
+    assert make_client(transport).generate("input").summary == "总结"
+
+
+@pytest.mark.parametrize("status_code", [404, 405])
+def test_unsupported_responses_falls_back_once_to_chat_completions(
+    status_code: int,
+) -> None:
+    seen: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if str(request.url).endswith("/responses"):
+            return httpx.Response(status_code, request=request)
+        assert json.loads(request.content) == {
+            "model": "demo-model",
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": "input"},
+            ],
+            "response_format": {"type": "json_object"},
+        }
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": VALID_JSON}}]},
+            request=request,
+        )
+
+    result = make_client(transport).generate("input")
+
+    assert seen == [
+        "https://api.example/v1/responses",
+        "https://api.example/v1/chat/completions",
+    ]
+    assert result.summary == "总结"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "message"),
+    [
+        (401, "文稿优化 API 密钥无效或无权限"),
+        (429, "文稿优化 API 额度不足或请求过于频繁"),
+        (500, "文稿优化服务暂时不可用"),
+    ],
+)
+def test_non_unsupported_errors_never_fall_back(status_code: int, message: str) -> None:
+    seen: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(
+            status_code,
+            text="provider body top-secret-token Bearer top-secret-token",
+            request=request,
+        )
+
+    with pytest.raises(OptimizationError, match=f"^{message}$") as caught:
+        make_client(transport).generate("input")
+
+    assert seen == ["https://api.example/v1/responses"]
+    assert "top-secret-token" not in str(caught.value)
+    assert "provider body" not in str(caught.value)
+
+
+def test_timeout_never_falls_back_or_leaks_token() -> None:
+    seen: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        raise httpx.ReadTimeout("Bearer top-secret-token", request=request)
+
+    with pytest.raises(OptimizationError, match="^文稿优化请求超时，请稍后重试$") as caught:
+        make_client(transport).generate("input")
+
+    assert seen == ["https://api.example/v1/responses"]
+    assert "top-secret-token" not in str(caught.value)
+
+
+def test_single_markdown_json_fence_is_stripped() -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"output_text": f"```json\n{VALID_JSON}\n```"},
+            request=request,
+        )
+
+    assert make_client(transport).generate("input").article == "整理后的正文"
+
+
+@pytest.mark.parametrize(
+    "provider_payload",
+    [
+        {"output_text": "not json"},
+        {"output": [{"content": [{"text": 123}]}]},
+    ],
+)
+def test_malformed_provider_result_is_rejected_without_raw_body(
+    provider_payload: object,
+) -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=provider_payload, request=request)
+
+    with pytest.raises(OptimizationError, match="^文稿优化服务返回了无效结果$") as caught:
+        make_client(transport).generate("input")
+
+    assert "not json" not in str(caught.value)
+
+
+def test_invalid_first_result_is_repaired_once() -> None:
+    prompts: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["input"][1]["content"]
+        prompts.append(prompt)
+        content = "not json" if len(prompts) == 1 else VALID_JSON
+        return httpx.Response(200, json={"output_text": content}, request=request)
+
+    result = make_client(transport).generate("input")
+
+    assert result.article == VALID_PAYLOAD["article"]
+    assert len(prompts) == 2
+    assert "只能修复格式" in prompts[1]
+
+
+def test_invalid_or_overlapping_chapters_do_not_discard_valid_article() -> None:
+    payload = {
+        "summary": "总结仍然有效",
+        "chapters": [
+            {
+                "start_ms": "0",
+                "end_ms": "1000",
+                "title": "开场",
+                "description": "有效章节",
+            },
+            {
+                "start_ms": 500,
+                "end_ms": 1500,
+                "title": "重叠章节",
+                "description": "应当跳过",
+            },
+            {
+                "start_ms": "00:02",
+                "end_ms": 3000,
+                "title": "错误时间",
+                "description": "应当跳过",
+            },
+            {"unexpected": "shape"},
+        ],
+        "article": "这篇整理正文不能因为章节异常而丢失。",
+    }
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"output_text": json.dumps(payload)}, request=request)
+
+    result = make_client(transport).generate("input")
+
+    assert result.summary == "总结仍然有效"
+    assert result.article == "这篇整理正文不能因为章节异常而丢失。"
+    assert [chapter.title for chapter in result.chapters] == ["开场"]
+
+
+def test_missing_model_error_is_sanitized() -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            text='{"error":"model demo-model missing","token":"top-secret-token"}',
+            request=request,
+        )
+
+    with pytest.raises(OptimizationError, match="^文稿优化模型不存在或配置无效$") as caught:
+        make_client(transport).generate("input")
+
+    assert "demo-model" not in str(caught.value)
+    assert "top-secret-token" not in str(caught.value)

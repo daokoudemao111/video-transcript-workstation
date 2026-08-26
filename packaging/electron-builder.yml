@@ -1,0 +1,30 @@
+appId: com.videotranscript.workstation
+productName: 视频文字稿工作台
+directories:
+  output: ../.runtime/build/release
+  buildResources: resources
+files:
+  - dist/**
+extraResources:
+  - from: ../frontend/dist
+    to: frontend
+  - from: ../packaging/backend-dist
+    to: backend
+  - from: ../packaging/tools
+    to: tools
+  - from: ../.runtime/browsers/chromium-1234/chrome-win64
+    to: browser
+  - from: resources/components.json
+    to: components.json
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: 视频文字稿工作台-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+publish: null

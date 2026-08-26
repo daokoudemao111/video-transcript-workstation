@@ -1,0 +1,17 @@
+{
+  "id": "BV1xx411c7mD",
+  "title": "B站固定样本",
+  "uploader": "示例UP主",
+  "thumbnail": "https://i.example.test/bili.jpg",
+  "duration": 12.5,
+  "webpage_url": "https://www.bilibili.com/video/BV1xx411c7mD",
+  "subtitles": {
+    "zh-CN": [
+      {"url": "fixture://bilibili-subtitle", "ext": "json"}
+    ]
+  },
+  "requested_downloads": [
+    {"format_id": "video-80", "url": "https://media.example.test/bili-video.m4s", "ext": "mp4", "vcodec": "avc1", "acodec": "none"},
+    {"format_id": "audio-30280", "url": "https://media.example.test/bili-audio.m4s", "ext": "m4a", "vcodec": "none", "acodec": "mp4a"}
+  ]
+}

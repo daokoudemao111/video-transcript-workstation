@@ -1,0 +1,16 @@
+{
+  "id": "7380000000000000000",
+  "title": "抖音固定样本",
+  "uploader": "示例作者",
+  "thumbnail": "https://p.example.test/douyin.jpg",
+  "duration": 8.25,
+  "webpage_url": "https://www.douyin.com/video/7380000000000000000",
+  "automatic_captions": {
+    "zh": [
+      {"url": "fixture://douyin-subtitle", "ext": "vtt"}
+    ]
+  },
+  "formats": [
+    {"format_id": "download", "url": "https://media.example.test/douyin.mp4", "ext": "mp4", "vcodec": "h264", "acodec": "aac"}
+  ]
+}
