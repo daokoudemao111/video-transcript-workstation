@@ -126,6 +126,27 @@ class RecordingClient:
         return result
 
 
+class NthFailingClient(RecordingClient):
+    def __init__(self, fail_at: int) -> None:
+        super().__init__()
+        self.fail_at = fail_at
+
+    def generate(self, prompt: str) -> OptimizationResult:
+        if "全局总结" not in prompt and len(self.results) + 1 == self.fail_at:
+            self.prompts.append(prompt)
+            raise OptimizationError("模型未返回最终正文")
+        return super().generate(prompt)
+
+
+class InvalidResultClient:
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def generate(self, prompt: str) -> OptimizationResult:
+        self.prompts.append(prompt)
+        return OptimizationResult(summary="", chapters=(), article="不应保存")
+
+
 def test_service_uses_asr_segments_and_preserves_old_result_on_failure(
     tmp_path: Path,
 ) -> None:
@@ -187,10 +208,52 @@ def test_final_summary_failure_preserves_old_result(tmp_path: Path) -> None:
     )
     client = RecordingClient(fail_final=True)
 
-    with pytest.raises(OptimizationError, match="最终总结失败"):
+    with pytest.raises(OptimizationError, match="^全局内容总结：最终总结失败$"):
         TranscriptOptimizationService(repository, client, max_chunk_chars=20).generate(task_id)
 
     assert len(client.results) == 2
+    assert repository.get_detail(task_id).optimized.summary == "旧总结"
+
+
+def test_numbered_chunk_failure_preserves_old_result(tmp_path: Path) -> None:
+    repository, task_id = seeded_repository(
+        tmp_path,
+        segment_texts=("甲" * 12, "乙" * 12, "丙" * 12),
+    )
+    client = NthFailingClient(fail_at=2)
+
+    with pytest.raises(
+        OptimizationError, match="^第 2/3 块：模型未返回最终正文$"
+    ):
+        TranscriptOptimizationService(
+            repository, client, max_chunk_chars=20
+        ).generate(task_id)
+
+    assert len(client.prompts) == 2
+    assert repository.get_detail(task_id).optimized.summary == "旧总结"
+
+
+def test_default_chunk_budget_partitions_all_segments_exactly_once(
+    tmp_path: Path,
+) -> None:
+    segment_texts = ("甲" * 7000, "乙" * 7000, "丙" * 7000)
+    repository, task_id = seeded_repository(tmp_path, segment_texts=segment_texts)
+    client = RecordingClient()
+
+    TranscriptOptimizationService(repository, client).generate(task_id)
+
+    chunk_prompts = client.prompts[:-1]
+    assert len(chunk_prompts) == 3
+    for text in segment_texts:
+        assert sum(text in prompt for prompt in chunk_prompts) == 1
+
+
+def test_invalid_three_part_result_preserves_old_result(tmp_path: Path) -> None:
+    repository, task_id = seeded_repository(tmp_path, segment_texts=("短内容",))
+
+    with pytest.raises(OptimizationError, match="^最终优化稿结构无效$"):
+        TranscriptOptimizationService(repository, InvalidResultClient()).generate(task_id)
+
     assert repository.get_detail(task_id).optimized.summary == "旧总结"
 
 

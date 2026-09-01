@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from app.optimization.client import OptimizationError
-from app.optimization.types import OptimizationResult
+from app.optimization.types import OptimizationResult, validate_optimization
 from app.transcripts.repository import TranscriptRepository
 from app.transcripts.types import TimelineSegmentView
 
@@ -19,7 +19,7 @@ class TranscriptOptimizationService:
         repository: TranscriptRepository,
         client: OptimizationClient,
         *,
-        max_chunk_chars: int = 24_000,
+        max_chunk_chars: int = 12_000,
     ) -> None:
         if max_chunk_chars <= 0:
             raise ValueError("max_chunk_chars 必须大于零")
@@ -33,14 +33,21 @@ class TranscriptOptimizationService:
             raise OptimizationError("该任务尚无可优化的 ASR 结果")
 
         chunks = self._split_segments(source.segments)
-        chunk_results = [
-            self._client.generate(self._chunk_prompt(chunk, index, len(chunks)))
-            for index, chunk in enumerate(chunks, start=1)
-        ]
+        chunk_results: list[OptimizationResult] = []
+        for index, chunk in enumerate(chunks, start=1):
+            try:
+                chunk_results.append(
+                    self._client.generate(self._chunk_prompt(chunk, index, len(chunks)))
+                )
+            except OptimizationError as error:
+                raise OptimizationError(f"第 {index}/{len(chunks)} 块：{error}") from None
         if len(chunk_results) == 1:
             result = chunk_results[0]
         else:
-            summary_result = self._client.generate(self._summary_prompt(chunk_results))
+            try:
+                summary_result = self._client.generate(self._summary_prompt(chunk_results))
+            except OptimizationError as error:
+                raise OptimizationError(f"全局内容总结：{error}") from None
             result = OptimizationResult(
                 summary=summary_result.summary,
                 chapters=tuple(
@@ -48,6 +55,10 @@ class TranscriptOptimizationService:
                 ),
                 article="\n\n".join(chunk_result.article for chunk_result in chunk_results),
             )
+        try:
+            validate_optimization(result)
+        except (TypeError, ValueError):
+            raise OptimizationError("最终优化稿结构无效") from None
         return self._repository.save_optimization(task_id, result)
 
     def _split_segments(
