@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from app.media.process import ProcessCancelledError
+from app.media.process import ProcessCancelledError, ProcessTimeoutError
 from app.platforms.cookies import sensitive_cookie_values, temporary_cookie_file
 from app.platforms.errors import (
     PlatformResponseError,
@@ -31,6 +31,7 @@ class MetadataProcessRunner(Protocol):
         stage: str,
         cancel_requested: Callable[[], bool] | None = None,
         sensitive_values: Sequence[str] = (),
+        timeout_seconds: float | None = None,
     ) -> ProcessOutput: ...
 
 
@@ -61,6 +62,12 @@ class YtDlpMetadataResolver:
                 arguments = [
                     str(self._executable),
                     "--no-config",
+                    "--socket-timeout",
+                    "15",
+                    "--retries",
+                    "2",
+                    "--extractor-retries",
+                    "2",
                     "--skip-download",
                     "--no-playlist",
                     "--dump-single-json",
@@ -76,8 +83,11 @@ class YtDlpMetadataResolver:
                     stage="resolve platform metadata",
                     cancel_requested=cancel_requested,
                     sensitive_values=sensitive_values,
+                    timeout_seconds=90.0,
                 )
             payload = json.loads(result.stdout)
+        except ProcessTimeoutError:
+            raise ResolverFailure("timeout", "metadata resolution timed out") from None
         except (ProcessCancelledError, ResolverFailure, UnsafeRedirectError):
             raise
         except json.JSONDecodeError:

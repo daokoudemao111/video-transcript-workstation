@@ -6,7 +6,12 @@ from typing import Self
 
 import httpx
 import pytest
-from app.media.process import ProcessCancelledError, ProcessExecutionError, ProcessResult
+from app.media.process import (
+    ProcessCancelledError,
+    ProcessExecutionError,
+    ProcessResult,
+    ProcessTimeoutError,
+)
 from app.platforms.errors import (
     PlatformResponseError,
     ResolverFailure,
@@ -38,6 +43,7 @@ class RecordingRunner:
         self.arguments: list[str] = []
         self.sensitive_values: Sequence[str] = ()
         self.cancel_requested: object = None
+        self.timeout_seconds: float | None = None
 
     def run(
         self,
@@ -47,11 +53,13 @@ class RecordingRunner:
         cancel_requested: object = None,
         sensitive_values: Sequence[str] = (),
         cwd: Path | None = None,
+        timeout_seconds: float | None = None,
     ) -> ProcessResult:
         del stage, cwd
         self.arguments = list(arguments)
         self.sensitive_values = sensitive_values
         self.cancel_requested = cancel_requested
+        self.timeout_seconds = timeout_seconds
         if self.error is not None:
             raise self.error
         return ProcessResult(self.stdout, "", 0)
@@ -73,8 +81,7 @@ def test_metadata_resolver_uses_json_without_downloading(tmp_path: Path) -> None
     payload = resolver.extract(url)
 
     assert payload["id"] == "BV1"
-    assert runner.arguments[1:5] == [
-        "--no-config",
+    assert runner.arguments[8:11] == [
         "--skip-download",
         "--no-playlist",
         "--dump-single-json",
@@ -95,6 +102,39 @@ def test_metadata_resolver_forwards_cancellation_callback(tmp_path: Path) -> Non
     )
 
     assert runner.cancel_requested is cancel_requested
+
+
+def test_metadata_resolver_uses_bounded_network_retries_and_deadline(
+    tmp_path: Path,
+) -> None:
+    runner = RecordingRunner()
+    resolver = make_resolver(tmp_path, runner)
+
+    resolver.extract("https://www.bilibili.com/video/BV1xx411c7mD")
+
+    assert runner.timeout_seconds == 90.0
+    assert runner.arguments[1:8] == [
+        "--no-config",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        "2",
+        "--extractor-retries",
+        "2",
+    ]
+
+
+def test_metadata_resolver_classifies_process_timeout(tmp_path: Path) -> None:
+    resolver = make_resolver(
+        tmp_path,
+        RecordingRunner(error=ProcessTimeoutError("resolve metadata", 90.0)),
+    )
+
+    with pytest.raises(ResolverFailure) as captured:
+        resolver.extract("https://www.bilibili.com/video/BV1xx411c7mD")
+
+    assert captured.value.code == "timeout"
+    assert "BV1xx411c7mD" not in str(captured.value)
 
 
 def test_metadata_resolver_rejects_malformed_json(tmp_path: Path) -> None:

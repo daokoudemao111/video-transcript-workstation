@@ -30,6 +30,10 @@ class PlatformRateLimitedError(PlatformError):
     pass
 
 
+class PlatformTimeoutError(PlatformError):
+    pass
+
+
 class PlatformResponseError(PlatformError):
     pass
 
@@ -61,6 +65,7 @@ def platform_error_message(error: PlatformError) -> str:
         PlatformLoginRequiredError: "需要先登录平台后再访问该视频",
         PlatformVerificationRequiredError: "平台要求人工完成安全验证",
         PlatformRateLimitedError: "平台请求过于频繁，请稍后重试",
+        PlatformTimeoutError: "获取视频信息超时，请检查网络、登录状态或 Cookie 后重试",
         PlatformResponseError: "平台返回异常，请稍后重试",
     }
     for error_type, user_message in messages.items():

@@ -34,6 +34,13 @@ class ProcessCancelledError(RuntimeError):
     pass
 
 
+class ProcessTimeoutError(RuntimeError):
+    def __init__(self, stage: str, timeout_seconds: float) -> None:
+        self.stage = stage
+        self.timeout_seconds = timeout_seconds
+        super().__init__(f"{stage} timed out after {timeout_seconds:g} seconds")
+
+
 class _BoundedTextBuffer:
     _MARKER = "...<truncated>"
 
@@ -102,11 +109,14 @@ class ProcessRunner:
         cancel_requested: Callable[[], bool] | None = None,
         sensitive_values: Sequence[str] = (),
         cwd: Path | None = None,
+        timeout_seconds: float | None = None,
     ) -> ProcessResult:
         if isinstance(arguments, (str, bytes)):
             raise TypeError("external programs require an argument array, not a shell command string")
         if not arguments or any(not isinstance(argument, str) for argument in arguments):
             raise TypeError("external programs require a non-empty string argument array")
+        if timeout_seconds is not None and timeout_seconds <= 0:
+            raise ValueError("process timeout must be positive")
 
         platform_options: dict[str, object]
         if os.name == "nt":
@@ -150,10 +160,19 @@ class ProcessRunner:
 
         cancellation_check = cancel_requested or (lambda: False)
         cancelled = False
+        timed_out = False
+        started_at = time.monotonic()
         while process.poll() is None:
             if cancellation_check():
                 self._stop(process)
                 cancelled = True
+                break
+            if (
+                timeout_seconds is not None
+                and time.monotonic() - started_at >= timeout_seconds
+            ):
+                self._stop(process)
+                timed_out = True
                 break
             time.sleep(self.poll_interval)
         process.wait()
@@ -162,6 +181,8 @@ class ProcessRunner:
 
         if cancelled:
             raise ProcessCancelledError(f"{stage} was cancelled")
+        if timed_out:
+            raise ProcessTimeoutError(stage, timeout_seconds)  # type: ignore[arg-type]
         stdout = stdout_buffer.value()
         stderr = self._sanitize(stderr_buffer.value(), sensitive_values, self.stderr_limit)
         result = ProcessResult(stdout=stdout, stderr=stderr, exit_code=process.returncode)

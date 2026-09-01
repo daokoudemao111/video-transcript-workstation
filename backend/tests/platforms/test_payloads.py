@@ -12,9 +12,11 @@ from app.platforms.errors import (
     PlatformAccessDeniedError,
     PlatformLoginRequiredError,
     PlatformRateLimitedError,
+    PlatformTimeoutError,
     PlatformVerificationRequiredError,
     ResolverFailure,
     VideoNotFoundError,
+    platform_error_message,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -107,3 +109,15 @@ def test_resolver_failures_become_actionable_platform_errors(
 
     with pytest.raises(error_type, match="Bilibili"):
         adapter.resolve_video("https://www.bilibili.com/video/BV1xx411c7mD")
+
+
+def test_timeout_failure_becomes_actionable_platform_error() -> None:
+    adapter = BilibiliAdapter(FakeResolver(ResolverFailure("timeout", "private diagnostic")))
+
+    with pytest.raises(PlatformTimeoutError) as captured:
+        adapter.resolve_video("https://www.bilibili.com/video/BV1xx411c7mD")
+
+    assert platform_error_message(captured.value) == (
+        "获取视频信息超时，请检查网络、登录状态或 Cookie 后重试"
+    )
+    assert "private diagnostic" not in str(captured.value)

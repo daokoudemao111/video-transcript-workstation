@@ -6,7 +6,12 @@ import time
 from pathlib import Path
 
 import pytest
-from app.media.process import ProcessCancelledError, ProcessExecutionError, ProcessRunner
+from app.media.process import (
+    ProcessCancelledError,
+    ProcessExecutionError,
+    ProcessRunner,
+    ProcessTimeoutError,
+)
 
 
 def test_runner_preserves_unicode_arguments_with_spaces(tmp_path: Path) -> None:
@@ -87,6 +92,19 @@ def test_runner_terminates_process_when_cancellation_is_requested() -> None:
         )
 
     assert checks >= 3
+
+
+def test_runner_terminates_hanging_process_at_wall_timeout() -> None:
+    started = time.monotonic()
+
+    with pytest.raises(ProcessTimeoutError, match="获取视频信息.*0.1"):
+        ProcessRunner(poll_interval=0.01, terminate_timeout=0.2).run(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stage="获取视频信息",
+            timeout_seconds=0.1,
+        )
+
+    assert time.monotonic() - started < 2.0
 
 
 def test_runner_bounds_stdout_and_stderr_while_process_is_running() -> None:
