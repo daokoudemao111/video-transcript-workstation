@@ -224,13 +224,16 @@ def test_llm_connection_uses_minimal_real_inference_instead_of_model_list(tmp_pa
     assert "private-key" not in response.text
 
 
-def test_llm_connection_falls_back_to_chat_completions(tmp_path) -> None:
+@pytest.mark.parametrize("responses_status", [400, 404, 405])
+def test_llm_connection_falls_back_to_chat_completions(
+    tmp_path, responses_status: int
+) -> None:
     seen: list[httpx.Request] = []
 
     def transport(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         return httpx.Response(
-            404 if request.url.path.endswith("/responses") else 200,
+            responses_status if request.url.path.endswith("/responses") else 200,
             json={},
             request=request,
         )
@@ -253,3 +256,69 @@ def test_llm_connection_falls_back_to_chat_completions(tmp_path) -> None:
 
     assert response.status_code == 200
     assert [request.url.path for request in seen] == ["/v1/responses", "/v1/chat/completions"]
+
+
+def test_llm_connection_returns_safe_provider_error_after_both_protocols_fail(
+    tmp_path,
+) -> None:
+    secret = "private-llm-key"
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "unsupported_parameter",
+                    "message": f"Authorization: Bearer {secret}",
+                }
+            },
+            request=request,
+        )
+
+    app = create_app(
+        project_root=tmp_path,
+        desktop_mode=True,
+        llm_test_client=httpx.Client(transport=httpx.MockTransport(transport)),
+    )
+
+    async def send() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(
+                "/api/desktop/llm/test-connection",
+                json={"base_url": "https://provider.example", "model": "model", "api_key": secret},
+            )
+
+    response = asyncio.run(send())
+
+    assert response.status_code == 502
+    assert "HTTP 400" in response.json()["detail"]
+    assert "unsupported_parameter" in response.json()["detail"]
+    assert secret not in response.text
+    assert "Bearer" not in response.text
+
+
+def test_llm_connection_does_not_echo_non_json_provider_body(tmp_path) -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="<html>private proxy diagnostic</html>", request=request)
+
+    app = create_app(
+        project_root=tmp_path,
+        desktop_mode=True,
+        llm_test_client=httpx.Client(transport=httpx.MockTransport(transport)),
+    )
+
+    async def send() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(
+                "/api/desktop/llm/test-connection",
+                json={"base_url": "https://provider.example", "model": "model", "api_key": "key"},
+            )
+
+    response = asyncio.run(send())
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "文稿优化服务暂时不可用（HTTP 500）"
+    assert "private proxy diagnostic" not in response.text

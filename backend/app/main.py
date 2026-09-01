@@ -22,6 +22,7 @@ from app.db.session import create_sqlite_engine
 from app.db.types import Platform, TaskStatus
 from app.engine_config import EngineRuntimeConfig
 from app.optimization.client import OnlineOptimizationClient, OptimizationError
+from app.optimization.http_compat import provider_error_message, should_fallback
 from app.optimization.service import TranscriptOptimizationService
 from app.optimization.types import OptimizationResult
 from app.pipeline.assembly import DefaultPipelineComponentsFactory
@@ -436,7 +437,7 @@ def create_app(
                 json={"model": payload.model, "input": "请只回复：好"},
                 timeout=30.0,
             )
-            if response.status_code in {404, 405}:
+            if should_fallback(response.status_code):
                 response = client.post(
                     f"{base_url}/chat/completions",
                     headers=headers,
@@ -451,17 +452,10 @@ def create_app(
             raise HTTPException(status_code=502, detail="无法连接文稿优化服务") from None
         if response.is_success:
             return {"ok": True, "text": f"测试连接成功，模型 {payload.model} 可用"}
-        if response.status_code in {401, 403}:
-            detail = "文稿优化 API 密钥无效或无权限"
-        elif response.status_code in {402, 429}:
-            detail = "文稿优化 API 余额不足或请求过于频繁"
-        elif response.status_code in {400, 404}:
-            detail = "文稿优化模型不存在或配置无效"
-        elif response.status_code >= 500:
-            detail = "文稿优化服务暂时不可用"
-        else:
-            detail = "文稿优化请求被服务拒绝"
-        raise HTTPException(status_code=502, detail=detail)
+        raise HTTPException(
+            status_code=502,
+            detail=provider_error_message(response, payload.api_key.get_secret_value()),
+        )
 
     @app.post("/api/videos/import")
     def import_videos(payload: dict[str, object]) -> dict[str, object]:
