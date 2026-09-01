@@ -12,6 +12,7 @@ from app.optimization.client import (
     OnlineOptimizationClient,
     OptimizationError,
 )
+from app.optimization.http_compat import provider_error_message, should_fallback
 from pydantic import SecretStr
 
 VALID_PAYLOAD = {
@@ -27,6 +28,45 @@ VALID_PAYLOAD = {
     "article": "整理后的正文",
 }
 VALID_JSON = json.dumps(VALID_PAYLOAD, ensure_ascii=False)
+
+
+def test_compatibility_statuses_fall_back() -> None:
+    assert should_fallback(400) is True
+    assert should_fallback(404) is True
+    assert should_fallback(405) is True
+    assert should_fallback(401) is False
+    assert should_fallback(429) is False
+    assert should_fallback(500) is False
+
+
+def test_provider_error_keeps_safe_json_reason_and_redacts_credentials() -> None:
+    secret = "sk-local-secret-value"
+    response = httpx.Response(
+        400,
+        json={
+            "error": {
+                "type": "invalid_request_error",
+                "code": "unsupported_parameter",
+                "message": f"bad request Authorization: Bearer {secret}",
+            }
+        },
+    )
+
+    message = provider_error_message(response, secret)
+
+    assert "HTTP 400" in message
+    assert "unsupported_parameter" in message
+    assert "invalid_request_error" in message
+    assert secret not in message
+    assert "Bearer" not in message
+
+
+def test_provider_error_does_not_echo_html_or_oversized_text() -> None:
+    response = httpx.Response(400, text="<html>proxy diagnostic secret dump</html>")
+
+    assert provider_error_message(response, "secret") == (
+        "文稿优化模型不存在或配置无效（HTTP 400）"
+    )
 
 
 def make_client(
