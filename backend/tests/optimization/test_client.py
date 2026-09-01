@@ -297,3 +297,96 @@ def test_missing_model_error_is_sanitized() -> None:
 
     assert "demo-model" not in str(caught.value)
     assert "top-secret-token" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "expected"),
+    [
+        ("length", "文稿优化输出超过长度限制并被截断"),
+        ("content_filter", "文稿优化内容被服务商拒绝"),
+    ],
+)
+def test_chat_finish_reason_reports_specific_safe_error(
+    finish_reason: str, expected: str
+) -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/responses"):
+            return httpx.Response(400, request=request)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": finish_reason,
+                        "message": {
+                            "content": "top-secret-token raw provider output",
+                        },
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    with pytest.raises(OptimizationError, match=f"^{expected}$") as caught:
+        make_client(transport).generate("input")
+
+    assert "top-secret-token" not in str(caught.value)
+    assert "provider output" not in str(caught.value)
+
+
+def test_chat_reasoning_without_final_content_reports_missing_final_answer() -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/responses"):
+            return httpx.Response(400, request=request)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": "",
+                            "reasoning_content": "top-secret-token private reasoning",
+                        },
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    with pytest.raises(
+        OptimizationError, match="^文稿优化模型未返回最终正文$"
+    ) as caught:
+        make_client(transport).generate("input")
+
+    assert "top-secret-token" not in str(caught.value)
+    assert "private reasoning" not in str(caught.value)
+
+
+def test_chat_content_parts_are_joined_without_using_reasoning() -> None:
+    def transport(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/responses"):
+            return httpx.Response(400, request=request)
+        midpoint = len(VALID_JSON) // 2
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": [
+                                {"type": "text", "text": VALID_JSON[:midpoint]},
+                                {"type": "text", "text": VALID_JSON[midpoint:]},
+                            ],
+                            "reasoning_content": "must not be returned",
+                        },
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    result = make_client(transport).generate("input")
+
+    assert result.article == "整理后的正文"

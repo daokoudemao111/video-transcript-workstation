@@ -163,12 +163,35 @@ class OnlineOptimizationClient:
     def _chat_content(cls, response: httpx.Response) -> str:
         payload = cls._response_json(response)
         try:
-            content = payload["choices"][0]["message"]["content"]
+            choice = payload["choices"][0]
+            message = choice["message"]
         except (KeyError, IndexError, TypeError):
             raise OptimizationError("文稿优化服务返回了无效结果") from None
-        if not isinstance(content, str):
+        if not isinstance(choice, Mapping) or not isinstance(message, Mapping):
             raise OptimizationError("文稿优化服务返回了无效结果")
-        return content
+        finish_reason = choice.get("finish_reason")
+        if finish_reason == "length":
+            raise OptimizationError("文稿优化输出超过长度限制并被截断")
+        if finish_reason == "content_filter":
+            raise OptimizationError("文稿优化内容被服务商拒绝")
+        content = message.get("content")
+        if isinstance(content, str):
+            if content.strip():
+                return content
+            raise OptimizationError("文稿优化模型未返回最终正文")
+        if isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
+            texts = [
+                part["text"]
+                for part in content
+                if isinstance(part, Mapping)
+                and part.get("type") in {"text", "output_text"}
+                and isinstance(part.get("text"), str)
+            ]
+            if texts and "".join(texts).strip():
+                return "".join(texts)
+        if message.get("reasoning_content") is not None or content is None or content == "":
+            raise OptimizationError("文稿优化模型未返回最终正文")
+        raise OptimizationError("文稿优化服务返回了不支持的结果格式")
 
     @staticmethod
     def _response_json(response: httpx.Response) -> Mapping[str, Any]:
