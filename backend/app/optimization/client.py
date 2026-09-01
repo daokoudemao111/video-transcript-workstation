@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from app.engine_config import EngineRuntimeChoice
+from app.optimization.http_compat import provider_error_message, should_fallback
 from app.optimization.types import (
     OptimizationChapter,
     OptimizationResult,
@@ -92,7 +93,7 @@ class OnlineOptimizationClient:
                 "max_output_tokens": 8192,
             },
         )
-        if response.status_code in {404, 405}:
+        if should_fallback(response.status_code):
             response = self._post(
                 f"{self._base_url}/chat/completions",
                 {
@@ -128,22 +129,13 @@ class OnlineOptimizationClient:
         except httpx.HTTPError:
             raise OptimizationError("文稿优化服务暂时不可用") from None
 
-    @staticmethod
-    def _ensure_success(response: httpx.Response) -> None:
-        status_code = response.status_code
-        if 200 <= status_code < 300:
+    def _ensure_success(self, response: httpx.Response) -> None:
+        if response.is_success:
             return
-        if status_code in {401, 403}:
-            message = "文稿优化 API 密钥无效或无权限"
-        elif status_code in {402, 429}:
-            message = "文稿优化 API 额度不足或请求过于频繁"
-        elif status_code in {400, 404}:
-            message = "文稿优化模型不存在或配置无效"
-        elif status_code >= 500:
-            message = "文稿优化服务暂时不可用"
-        else:
-            message = "文稿优化请求被服务拒绝"
-        raise OptimizationError(message)
+        api_key = self._config.api_key
+        raise OptimizationError(
+            provider_error_message(response, api_key.get_secret_value() if api_key else "")
+        )
 
     @classmethod
     def _responses_content(cls, response: httpx.Response) -> str:

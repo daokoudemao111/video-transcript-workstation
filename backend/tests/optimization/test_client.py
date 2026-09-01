@@ -123,7 +123,7 @@ def test_responses_nested_output_text_is_supported() -> None:
     assert make_client(transport).generate("input").summary == "总结"
 
 
-@pytest.mark.parametrize("status_code", [404, 405])
+@pytest.mark.parametrize("status_code", [400, 404, 405])
 def test_unsupported_responses_falls_back_once_to_chat_completions(
     status_code: int,
 ) -> None:
@@ -175,7 +175,8 @@ def test_non_unsupported_errors_never_fall_back(status_code: int, message: str) 
             request=request,
         )
 
-    with pytest.raises(OptimizationError, match=f"^{message}$") as caught:
+    expected = f"{message}（HTTP {status_code}）"
+    with pytest.raises(OptimizationError, match=f"^{expected}$") as caught:
         make_client(transport).generate("input")
 
     assert seen == ["https://api.example/v1/responses"]
@@ -288,7 +289,10 @@ def test_missing_model_error_is_sanitized() -> None:
             request=request,
         )
 
-    with pytest.raises(OptimizationError, match="^文稿优化模型不存在或配置无效$") as caught:
+    with pytest.raises(
+        OptimizationError,
+        match="^文稿优化模型不存在或配置无效（HTTP 400）$",
+    ) as caught:
         make_client(transport).generate("input")
 
     assert "demo-model" not in str(caught.value)
