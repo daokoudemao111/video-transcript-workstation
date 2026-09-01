@@ -257,6 +257,24 @@ def test_pipeline_runs_audio_asr_and_saves_artifacts(tmp_path: Path) -> None:
         assert all(row.complete for row in artifacts)
 
 
+def test_pipeline_reuses_complete_stored_metadata(tmp_path: Path) -> None:
+    repository, task_id, video_id, components, events, factory = pipeline_fixture(tmp_path)
+    with factory.begin() as session:
+        video = session.get(Video, video_id)
+        assert video is not None
+        video.title = "已导入标题"
+        video.author = "已导入作者"
+        video.cover_url = "https://image.example.test/cover.jpg"
+        video.duration_seconds = 30.0
+
+    TranscriptionPipeline(repository, ReadyReadiness(), StaticFactory(components))(
+        RecordingContext(task_id)
+    )
+
+    assert "metadata" not in events
+    assert events == ["select:bilibili", "download", "extract_audio", "asr"]
+
+
 def test_cancellation_after_metadata_resolution_does_not_update_video(tmp_path: Path) -> None:
     repository, task_id, video_id, components, _events, factory = pipeline_fixture(tmp_path)
     context = CancellingCheckpointContext(task_id, ("metadata", 0.02))

@@ -21,6 +21,28 @@ class PipelineTaskVideo:
     task: TranscriptionTask
     video: Video
 
+    def reusable_descriptor(self) -> VideoDescriptor | None:
+        title = (self.video.title or "").strip()
+        author = (self.video.author or "").strip()
+        cover_url = (self.video.cover_url or "").strip()
+        if (
+            not title
+            or title == self.video.platform_video_id
+            or not author
+            or not cover_url
+            or self.video.duration_seconds is None
+        ):
+            return None
+        return VideoDescriptor(
+            platform=self.video.platform,
+            video_id=self.video.platform_video_id,
+            url=self.video.url,
+            title=title,
+            author=author,
+            cover_url=cover_url,
+            duration_seconds=self.video.duration_seconds,
+        )
+
 
 class PipelineRepository:
     def __init__(
@@ -101,4 +123,3 @@ class PipelineRepository:
             raise
         except SQLAlchemyError:
             raise PipelinePersistenceError("保存媒体处理记录失败") from None
-

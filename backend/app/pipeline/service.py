@@ -53,12 +53,15 @@ class TranscriptionPipeline:
 
         try:
             adapter = components.adapters.for_url(task_video.video.url)
-            descriptor = adapter.resolve_video(
-                task_video.video.url,
-                cancel_requested=context.interruption_requested,
-            )
+            descriptor = task_video.reusable_descriptor()
+            if descriptor is None:
+                descriptor = adapter.resolve_video(
+                    task_video.video.url,
+                    cancel_requested=context.interruption_requested,
+                )
             context.checkpoint("metadata", 0.02)
-            self._repository.update_video(task_video.video.id, descriptor)
+            if task_video.reusable_descriptor() is None:
+                self._repository.update_video(task_video.video.id, descriptor)
         except ProcessCancelledError:
             context.checkpoint("metadata", 0.02)
             raise

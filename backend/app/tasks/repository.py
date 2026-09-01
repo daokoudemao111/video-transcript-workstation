@@ -172,14 +172,16 @@ class TaskRepository:
                 )
             )
             for task in tasks:
-                task.status = transition(task.status, TaskCommand.RECOVER)
+                message = "上次处理被异常中断，请重试"
+                task.status = transition(task.status, TaskCommand.FAIL)
+                task.error_message = message
                 task.pause_requested = False
                 task.cancel_requested = False
                 session.add(
                     TaskEvent(
                         task_id=task.id,
-                        event_type="recovered",
-                        message="Recovered after application restart",
+                        event_type="fail",
+                        message=message,
                     )
                 )
             return len(tasks)
