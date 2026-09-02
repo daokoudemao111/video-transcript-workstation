@@ -41,6 +41,15 @@ class ProcessTimeoutError(RuntimeError):
         super().__init__(f"{stage} timed out after {timeout_seconds:g} seconds")
 
 
+class ProcessInactivityError(RuntimeError):
+    def __init__(self, stage: str, inactivity_seconds: float) -> None:
+        self.stage = stage
+        self.inactivity_seconds = inactivity_seconds
+        super().__init__(
+            f"{stage} produced no output for {inactivity_seconds:g} seconds"
+        )
+
+
 class _BoundedTextBuffer:
     _MARKER = "...<truncated>"
 
@@ -52,8 +61,10 @@ class _BoundedTextBuffer:
         self.tail: deque[str] = deque()
         self.tail_size = 0
         self.total_size = 0
+        self.last_activity = time.monotonic()
 
     def append(self, value: str) -> None:
+        self.last_activity = time.monotonic()
         self.total_size += len(value)
         if len(self.head) < self.head_limit:
             remaining = self.head_limit - len(self.head)
@@ -110,6 +121,7 @@ class ProcessRunner:
         sensitive_values: Sequence[str] = (),
         cwd: Path | None = None,
         timeout_seconds: float | None = None,
+        inactivity_timeout_seconds: float | None = None,
     ) -> ProcessResult:
         if isinstance(arguments, (str, bytes)):
             raise TypeError("external programs require an argument array, not a shell command string")
@@ -117,6 +129,8 @@ class ProcessRunner:
             raise TypeError("external programs require a non-empty string argument array")
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise ValueError("process timeout must be positive")
+        if inactivity_timeout_seconds is not None and inactivity_timeout_seconds <= 0:
+            raise ValueError("process inactivity timeout must be positive")
 
         platform_options: dict[str, object]
         if os.name == "nt":
@@ -161,6 +175,7 @@ class ProcessRunner:
         cancellation_check = cancel_requested or (lambda: False)
         cancelled = False
         timed_out = False
+        inactive = False
         started_at = time.monotonic()
         while process.poll() is None:
             if cancellation_check():
@@ -174,6 +189,16 @@ class ProcessRunner:
                 self._stop(process)
                 timed_out = True
                 break
+            last_activity = max(
+                stdout_buffer.last_activity, stderr_buffer.last_activity
+            )
+            if (
+                inactivity_timeout_seconds is not None
+                and time.monotonic() - last_activity >= inactivity_timeout_seconds
+            ):
+                self._stop(process)
+                inactive = True
+                break
             time.sleep(self.poll_interval)
         process.wait()
         for reader in readers:
@@ -183,6 +208,10 @@ class ProcessRunner:
             raise ProcessCancelledError(f"{stage} was cancelled")
         if timed_out:
             raise ProcessTimeoutError(stage, timeout_seconds)  # type: ignore[arg-type]
+        if inactive:
+            raise ProcessInactivityError(
+                stage, inactivity_timeout_seconds  # type: ignore[arg-type]
+            )
         stdout = stdout_buffer.value()
         stderr = self._sanitize(stderr_buffer.value(), sensitive_values, self.stderr_limit)
         result = ProcessResult(stdout=stdout, stderr=stderr, exit_code=process.returncode)
@@ -230,7 +259,7 @@ class ProcessRunner:
         if stream is None:
             return
         try:
-            while chunk := stream.read(4096):
+            while chunk := stream.readline():
                 buffer.append(chunk)
         finally:
             stream.close()

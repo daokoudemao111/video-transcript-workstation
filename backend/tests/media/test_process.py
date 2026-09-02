@@ -9,6 +9,7 @@ import pytest
 from app.media.process import (
     ProcessCancelledError,
     ProcessExecutionError,
+    ProcessInactivityError,
     ProcessRunner,
     ProcessTimeoutError,
 )
@@ -105,6 +106,31 @@ def test_runner_terminates_hanging_process_at_wall_timeout() -> None:
         )
 
     assert time.monotonic() - started < 2.0
+
+
+def test_runner_terminates_process_after_output_inactivity() -> None:
+    with pytest.raises(ProcessInactivityError, match="下载视频.*0.1"):
+        ProcessRunner(poll_interval=0.01, terminate_timeout=0.2).run(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stage="下载视频",
+            inactivity_timeout_seconds=0.1,
+        )
+
+
+def test_runner_keeps_active_process_beyond_inactivity_duration() -> None:
+    code = (
+        "import sys,time; "
+        "[(print(i, flush=True), time.sleep(0.05)) for i in range(6)]"
+    )
+
+    result = ProcessRunner(poll_interval=0.01).run(
+        [sys.executable, "-c", code],
+        stage="活跃下载",
+        inactivity_timeout_seconds=0.12,
+    )
+
+    assert result.exit_code == 0
+    assert "5" in result.stdout
 
 
 def test_runner_bounds_stdout_and_stderr_while_process_is_running() -> None:
