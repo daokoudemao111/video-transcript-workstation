@@ -93,6 +93,29 @@ def test_recover_processing_tasks_as_actionable_failures(tmp_path: Path) -> None
         assert recovery_events[0].message == "上次处理被异常中断，请重试"
 
 
+def test_resume_preserves_progress_but_retry_resets_attempt(tmp_path: Path) -> None:
+    repository, factory = make_repository(tmp_path / "resume-progress.db")
+    task = repository.create(add_video(factory, "BV-resume"))
+    repository.command(task.id, TaskCommand.START)
+    repository.update_progress(task.id, stage="download", progress=0.10)
+    repository.request_pause(task.id)
+    repository.command(task.id, TaskCommand.PAUSE)
+    repository.command(task.id, TaskCommand.RESUME)
+
+    repository.update_progress(task.id, stage="preflight", progress=0.02)
+
+    resumed = repository.get(task.id)
+    assert resumed.progress == 0.10
+    assert resumed.current_stage == "download"
+
+    repository.command(task.id, TaskCommand.FAIL, error_message="旧错误")
+    retried = repository.command(task.id, TaskCommand.RETRY)
+    assert retried.progress == 0.0
+    assert retried.current_stage is None
+    assert retried.error_message is None
+    assert retried.retry_count == 1
+
+
 def test_list_page_returns_requested_slice_and_totals(tmp_path: Path) -> None:
     repository, factory = make_repository(tmp_path / "pagination.db")
     for index in range(12):

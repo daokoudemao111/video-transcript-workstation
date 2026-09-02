@@ -139,6 +139,8 @@ class TaskRepository:
             if command is TaskCommand.RETRY:
                 task.retry_count += 1
                 task.error_message = None
+                task.progress = 0.0
+                task.current_stage = None
                 task.pause_requested = False
                 task.cancel_requested = False
             elif command is TaskCommand.FAIL:
@@ -193,6 +195,8 @@ class TaskRepository:
             raise ValueError("Task progress must be between 0.0 and 1.0")
         with self._session_factory.begin() as session:
             task = self._get_required(session, task_id)
+            if progress < task.progress:
+                return task
             task.current_stage = stage
             task.progress = progress
             return task

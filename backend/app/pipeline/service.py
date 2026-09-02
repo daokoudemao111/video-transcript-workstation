@@ -69,7 +69,7 @@ class TranscriptionPipeline:
             self._raise_stage("获取视频信息失败", platform_error_message(error))
         context.checkpoint("metadata", 0.10)
 
-
+        context.checkpoint("download", 0.10)
         try:
             media = components.downloader.download(
                 descriptor,
@@ -80,7 +80,6 @@ class TranscriptionPipeline:
             raise
         except (MediaDownloadError, ProcessExecutionError) as error:
             self._raise_stage("下载视频失败", str(error))
-        context.checkpoint("download", 0.10)
         self._repository.save_artifact(context.task_id, ArtifactKind.VIDEO, media)
         context.checkpoint("download", 0.42)
 

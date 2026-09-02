@@ -257,6 +257,22 @@ def test_pipeline_runs_audio_asr_and_saves_artifacts(tmp_path: Path) -> None:
         assert all(row.complete for row in artifacts)
 
 
+def test_pipeline_marks_download_stage_before_blocking_download(tmp_path: Path) -> None:
+    repository, task_id, _video_id, components, _events, _factory = pipeline_fixture(tmp_path)
+    context = RecordingContext(task_id)
+    original_download = components.downloader.download
+
+    def assert_stage(*args: object, **kwargs: Any) -> CachedArtifact:
+        assert context.checkpoints[-1] == ("download", 0.10)
+        return original_download(*args, **kwargs)
+
+    components.downloader.download = assert_stage  # type: ignore[method-assign]
+
+    TranscriptionPipeline(repository, ReadyReadiness(), StaticFactory(components))(context)
+
+    assert context.checkpoints[-1] == ("asr", 0.96)
+
+
 def test_pipeline_reuses_complete_stored_metadata(tmp_path: Path) -> None:
     repository, task_id, video_id, components, events, factory = pipeline_fixture(tmp_path)
     with factory.begin() as session:
