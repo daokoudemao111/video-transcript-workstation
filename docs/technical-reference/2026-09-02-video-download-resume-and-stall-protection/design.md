@@ -47,6 +47,22 @@ The subprocess boundary will support an inactivity timeout independent of its ex
 
 A slow but active download may run longer than 120 seconds. A connection that produces no activity for 120 seconds is terminated as a process tree and reported separately from user cancellation or the two-hour absolute deadline.
 
+### Automatic recovery and successful completion
+
+The inactivity deadline is not the final outcome. It triggers a bounded recovery sequence intended to finish the task:
+
+1. terminate the inactive yt-dlp process tree;
+2. preserve the current `.part` and fragment files;
+3. start a fresh yt-dlp process with the same target and `--continue`;
+4. reuse the existing metadata and Cookie snapshot for that task attempt;
+5. allow at most two automatic restarts, for three process attempts total.
+
+Each automatic restart remains in the `download` stage and does not move progress back to preflight or metadata. User cancellation or Pause stops immediately and does not consume another automatic attempt. Only after all three attempts fail does the task become `FAILED`.
+
+After yt-dlp exits successfully, the pipeline must verify that the target media file exists and is non-empty, persist its cache completion metadata, extract WAV audio, validate that audio, run the configured ASR engine, and continue to transcript assembly. A successful repair is therefore defined by reaching the normal ASR/transcript path, not merely by replacing an infinite wait with an error.
+
+If the preferred separate video/audio format is unavailable, yt-dlp's existing format expression may fall back to a combined best stream. Format fallback must not silently reduce or omit audio.
+
 ### User-facing failure
 
 Download inactivity maps to:
@@ -54,6 +70,10 @@ Download inactivity maps to:
 `视频下载长时间无数据，请检查网络、登录状态或 Cookie 后重试`
 
 The message must not expose video URLs, cookies, tokens, command lines, or raw stderr. Existing login, verification, rate-limit, access-denied, and not-found classifications remain intact.
+
+If all automatic attempts are exhausted, the final message includes the attempt count while remaining safe, for example:
+
+`视频下载连续 3 次无数据，请检查网络、登录状态或 Cookie 后重试`
 
 ## Progress semantics
 
@@ -79,6 +99,9 @@ Test-driven changes will prove:
 
 - a child process producing periodic output survives beyond the inactivity duration;
 - a silent child is terminated after the inactivity deadline;
+- an inactive first download attempt automatically restarts and succeeds on a later attempt;
+- automatic recovery preserves partial files and never re-enters metadata;
+- three inactive attempts produce one safe final failure;
 - cancellation remains distinct and prompt;
 - yt-dlp receives exact socket/retry/fragment/progress/continuation arguments;
 - the pipeline checkpoints `download=0.10` before invoking the downloader;
@@ -87,6 +110,7 @@ Test-driven changes will prove:
 - repeated lower checkpoints during Resume do not regress displayed progress/stage;
 - download inactivity produces the exact safe Chinese error;
 - existing metadata timeout, successful download, cache reuse, and privacy tests still pass.
+- a recovered successful download proceeds through audio extraction and the configured ASR handler.
 
 ## Release policy
 
