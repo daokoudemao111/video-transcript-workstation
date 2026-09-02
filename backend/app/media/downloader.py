@@ -4,7 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from app.media.cache import CachedArtifact, CacheLockCancelledError, MediaCache
-from app.media.process import ProcessCancelledError, ProcessRunner
+from app.media.process import ProcessCancelledError, ProcessInactivityError, ProcessRunner
 from app.platforms.base import VideoDescriptor
 from app.platforms.cookies import (
     PlatformCookieProvider,
@@ -76,6 +76,14 @@ class YtDlpDownloader:
             "--no-config",
             "--continue",
             "--part",
+            "--newline",
+            "--progress",
+            "--socket-timeout",
+            "15",
+            "--retries",
+            "3",
+            "--fragment-retries",
+            "3",
             "--no-playlist",
             "--cache-dir",
             str(yt_dlp_cache),
@@ -95,13 +103,23 @@ class YtDlpDownloader:
             if cookie_file is not None:
                 arguments.extend(["--cookies", str(cookie_file)])
             arguments.append(video.url)
-            self.runner.run(
-                arguments,
-                stage=f"download media for {video.video_id}",
-                cancel_requested=cancel_requested,
-                sensitive_values=[video.url, *sensitive_cookie_values(cookies)],
-            )
-        if not target.is_file():
+            for attempt in range(3):
+                try:
+                    self.runner.run(
+                        arguments,
+                        stage=f"download media for {video.video_id}",
+                        cancel_requested=cancel_requested,
+                        sensitive_values=[video.url, *sensitive_cookie_values(cookies)],
+                        timeout_seconds=7200.0,
+                        inactivity_timeout_seconds=120.0,
+                    )
+                    break
+                except ProcessInactivityError:
+                    if attempt == 2:
+                        raise MediaDownloadError(
+                            "视频下载连续 3 次无数据，请检查网络、登录状态或 Cookie 后重试"
+                        ) from None
+        if not target.is_file() or target.stat().st_size == 0:
             raise MediaDownloadError(
                 f"yt-dlp reported success but output file is missing for {video.video_id}"
             )
