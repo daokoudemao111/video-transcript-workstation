@@ -141,6 +141,9 @@ class ProcessRunner:
             process = subprocess.Popen(  # type: ignore[arg-type]
                 list(arguments),
                 cwd=cwd,
+                # The desktop watchdog owns stdin; inheriting its actively read
+                # Windows pipe can block a child's Python runtime at startup.
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

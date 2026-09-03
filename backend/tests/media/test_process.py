@@ -33,6 +33,44 @@ def test_runner_rejects_shell_command_strings() -> None:
         ProcessRunner().run("program --unsafe", stage="测试参数")  # type: ignore[arg-type]
 
 
+def test_runner_does_not_inherit_desktop_watchdog_stdin(tmp_path: Path) -> None:
+    backend_root = Path(__file__).resolve().parents[2]
+    script = tmp_path / "desktop_parent.py"
+    script.write_text(
+        "import os,sys,threading\n"
+        f"sys.path.insert(0, {str(backend_root)!r})\n"
+        "from app.media.process import ProcessRunner\n"
+        "threading.Thread(target=lambda: sys.stdin.buffer.read(1), daemon=True).start()\n"
+        "try:\n"
+        "    result = ProcessRunner(terminate_timeout=0.2).run(\n"
+        "        [sys.executable, '-c', 'import sys; print(repr(sys.stdin.read(1)))'],\n"
+        "        stage='stdin isolation', timeout_seconds=2)\n"
+        "    print(result.stdout.strip(), flush=True)\n"
+        "except Exception as error:\n"
+        "    print(type(error).__name__, flush=True)\n"
+        "os._exit(0)\n",
+        encoding="utf-8",
+    )
+    parent = subprocess.Popen(
+        [sys.executable, str(script)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        # Keep the desktop parent's stdin open while its child starts.
+        # communicate() would close it and accidentally conceal the regression.
+        parent.wait(timeout=10)
+        stdout, stderr = parent.communicate()
+        assert parent.returncode == 0, stderr
+        assert stdout.strip() == "''", (stdout, stderr)
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        parent.communicate()
+
+
 def test_runner_reports_stage_exit_code_and_redacted_bounded_stderr() -> None:
     secret = "sk-private-value"
     noisy_error = f"first {secret} " + ("x" * 500) + " tail"
