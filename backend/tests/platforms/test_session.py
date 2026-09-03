@@ -198,7 +198,7 @@ def test_logout_removes_only_selected_platform_session(tmp_path: Path) -> None:
     manager.close()
 
 
-def test_restarted_manager_reports_saved_login_without_opening_browser(tmp_path: Path) -> None:
+def test_restarted_manager_checks_saved_cookie_online(tmp_path: Path) -> None:
     cookie_path = tmp_path / "browsers" / "bilibili" / "cookies.json"
     cookie_path.parent.mkdir(parents=True)
     cookie_path.write_text(
@@ -208,10 +208,26 @@ def test_restarted_manager_reports_saved_login_without_opening_browser(tmp_path:
     backend = FakeBrowserBackend()
     manager = PlatformSessionManager(tmp_path, backend=backend)
 
-    assert manager.status(Platform.BILIBILI) is SessionStatus.LOGGED_IN
-    assert manager.check(Platform.BILIBILI) is SessionStatus.LOGGED_IN
-    assert backend.opened == []
+    assert manager.status(Platform.BILIBILI).value == 'cached'
+    assert manager.check(Platform.BILIBILI) is SessionStatus.LOGGED_OUT
+    assert len(backend.opened) == 1
+    assert not cookie_path.exists()
     manager.close()
+
+
+def test_online_check_failure_preserves_saved_cookie(tmp_path: Path) -> None:
+    class OfflineBackend(FakeBrowserBackend):
+        def verify_login(self, platform, url):
+            raise TimeoutError('network unavailable')
+    cookie_path = tmp_path / 'browsers' / 'douyin' / 'cookies.json'
+    cookie_path.parent.mkdir(parents=True)
+    cookie_path.write_text('[{"name":"sessionid","value":"keep-me"}]')
+    manager = PlatformSessionManager(tmp_path, backend=OfflineBackend())
+    try:
+        assert manager.check(Platform.DOUYIN).value == 'cached'
+        assert 'keep-me' in cookie_path.read_text()
+    finally:
+        manager.close()
 
 
 def test_collection_page_uses_background_session_then_closes_it(tmp_path: Path) -> None:

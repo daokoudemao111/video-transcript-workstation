@@ -31,6 +31,59 @@ def public_dns(_host: str) -> Iterable[str]:
     return ["8.8.8.8"]
 
 
+def test_download_snapshot_reuses_metadata_and_cookie_snapshot(tmp_path: Path) -> None:
+    runner = RecordingRunner()
+    resolver = make_resolver(tmp_path, runner)
+    resolver._cookie_provider = lambda _url: ({'name': 'sessionid', 'value': 'original'},)
+    url = 'https://www.douyin.com/video/7679827228313537802'
+    resolver.extract(url)
+    runner.error = AssertionError('must not extract twice')
+    resolver._cookie_provider = lambda _url: ({'name': 'sessionid', 'value': 'changed'},)
+    snapshot = resolver.download_snapshot(url)
+    assert snapshot.payload['id'] == 'BV1'
+    assert snapshot.cookies[0]['value'] == 'original'
+    with pytest.raises(ResolverFailure):
+        resolver.download_snapshot(url, refresh=True)
+
+
+def test_snapshot_expires_and_returned_payload_is_independent(tmp_path: Path, monkeypatch) -> None:
+    now = [10.0]
+    monkeypatch.setattr('app.platforms.runtime.time.monotonic', lambda: now[0])
+    runner = RecordingRunner()
+    resolver = make_resolver(tmp_path, runner)
+    url = 'https://www.douyin.com/video/12345678'
+    first = resolver.download_snapshot(url)
+    first.payload['title'] = 'mutated'
+    assert resolver.download_snapshot(url).payload['title'] == '标题'
+    now[0] += 60
+    runner.stdout = '{"id":"new","title":"new"}'
+    assert resolver.download_snapshot(url).payload['id'] == 'new'
+
+
+def test_snapshot_is_not_shared_across_threads(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    runner = RecordingRunner()
+    resolver = make_resolver(tmp_path, runner)
+    url = 'https://www.douyin.com/video/12345678'
+    resolver.extract(url)
+    runner.stdout = '{"id":"other","title":"other"}'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(resolver.download_snapshot, url).result().payload['id'] == 'other'
+    assert resolver.download_snapshot(url).payload['id'] == 'BV1'
+
+
+@pytest.mark.parametrize('stderr,code', [
+    ('HTTP Error 403: Forbidden; Fresh cookies (not necessarily logged in) are needed', 'access_denied'),
+    ('Fresh cookies are needed', 'session_refresh'),
+    ('HTTP Error 403: CAPTCHA verification', 'verification_required'),
+])
+def test_cookie_hints_do_not_falsely_report_logged_out(tmp_path: Path, stderr: str, code: str) -> None:
+    resolver = make_resolver(tmp_path, RecordingRunner(error=ProcessExecutionError('metadata', 1, stderr)))
+    with pytest.raises(ResolverFailure) as captured:
+        resolver.extract('https://www.douyin.com/video/7679827228313537802')
+    assert captured.value.code == code
+
+
 class RecordingRunner:
     def __init__(
         self,
@@ -163,7 +216,7 @@ def test_metadata_resolver_preserves_process_cancellation(tmp_path: Path) -> Non
         ("Please complete CAPTCHA verification", "verification_required"),
         ("HTTP Error 429: Too Many Requests", "rate_limited"),
         ("HTTP Error 404: video unavailable", "not_found"),
-        ("HTTP Error 403: private video", "access_denied"),
+        ("HTTP Error 403: private video", "not_found"),
         ("unexpected resolver crash cookie=secret", "response"),
     ],
 )

@@ -113,6 +113,29 @@ beforeEach(() => {
 })
 
 describe('workstation', () => {
+  it('keeps the main view live after retry first returns waiting', async () => {
+    vi.useFakeTimers()
+    let status: TaskItem['status'] = 'failed'
+    vi.mocked(api.listTasks).mockImplementation(async () => taskPage([{ ...waitingTask, status }]))
+    const wrapper = mount(App)
+    try {
+      await flushPromises()
+      status = 'waiting'
+      await wrapper.get('[data-testid="retry-1"]').trigger('click')
+      await flushPromises()
+      status = 'processing'
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="task-row-1"]').text()).toContain('处理中')
+      status = 'succeeded'
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="task-row-1"]').text()).toContain('已完成')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
   it('shows the top actions and three workspace regions', () => {
     const wrapper = mount(App)
 
@@ -689,7 +712,7 @@ describe('workstation', () => {
     const wrapper = mount(App)
     await flushPromises()
 
-    expect(wrapper.get('[role="alert"]').text()).toContain('无法连接本机后端')
+    expect(wrapper.get('[role="status"]').text()).toContain('无法连接本机后端')
   })
 
   it('ignores an older history response that finishes after an import refresh', async () => {
@@ -863,6 +886,42 @@ describe('workstation', () => {
     expect(wrapper.get('[data-testid="task-detail-page"]').text()).toContain(
       'BV1abCDefGhI',
     )
+  })
+
+  it('allows saved sessions to attempt collection loading without logging in again', async () => {
+    vi.mocked(api.listPlatformSessions).mockResolvedValue([
+      { platform: 'bilibili', status: 'cached' },
+      { platform: 'douyin', status: 'cached' },
+    ])
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '读取收藏夹')!.trigger('click')
+    await flushPromises()
+    expect(api.listCollections).toHaveBeenCalledWith('bilibili')
+    expect(wrapper.text()).not.toContain('请先完成B站登录')
+    wrapper.unmount()
+  })
+
+  it('keeps transcript DOM mounted while background polling reloads it', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(App)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="task-detail-1"]').trigger('click')
+      await flushPromises()
+      const tab = wrapper.get('[data-testid="tab-asr"]').element
+      const pending = deferred<api.TranscriptDetail>()
+      vi.mocked(api.getTranscript).mockReturnValue(pending.promise)
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.text()).toContain('ASR 内容')
+      expect(wrapper.get('[data-testid="tab-asr"]').element).toBe(tab)
+      pending.resolve(emptyTranscript)
+      await flushPromises()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('generates an optimized transcript and reloads it', async () => {

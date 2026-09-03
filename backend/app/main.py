@@ -146,6 +146,7 @@ def create_app(
         short_link_resolver=short_link_resolver,
         cookie_provider=platform_sessions.cookies,
         engine_config=engine_config,
+        refresh_douyin_session=lambda: platform_sessions.refresh_douyin_session(),
     )
     readiness = PipelineReadiness(
         settings,

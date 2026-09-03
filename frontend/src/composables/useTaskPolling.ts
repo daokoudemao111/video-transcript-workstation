@@ -4,14 +4,16 @@ export function useTaskPolling(
   refresh: () => Promise<void>,
   hasProcessingTasks: () => boolean,
   intervalMs = 2000,
-): { start: () => void; stop: () => void } {
+  idleIntervalMs = 0,
+): { start: (immediate?: boolean) => void; stop: () => void } {
   let timer: ReturnType<typeof setTimeout> | null = null
   let generation = 0
   let running = false
+  let enabled = false
 
   function stop() {
     generation += 1
-    running = false
+    enabled = false
     if (timer !== null) {
       clearTimeout(timer)
       timer = null
@@ -19,21 +21,31 @@ export function useTaskPolling(
   }
 
   async function tick(activeGeneration: number) {
-    if (running) return
+    if (running || !enabled) return
     running = true
+    let failed = false
     try {
       await refresh()
+    } catch {
+      failed = true
     } finally {
       running = false
     }
-    if (activeGeneration !== generation || !hasProcessingTasks()) return
-    timer = setTimeout(() => tick(activeGeneration), intervalMs)
+    if (!enabled) return
+    const delay = activeGeneration !== generation ? 0
+      : failed || hasProcessingTasks() ? intervalMs : idleIntervalMs
+    if (delay === 0 && activeGeneration === generation) return
+    const nextGeneration = generation
+    timer = setTimeout(() => tick(nextGeneration), delay)
   }
 
-  function start() {
+  function start(immediate = true) {
     stop()
+    enabled = true
     const activeGeneration = generation
-    void tick(activeGeneration)
+    if (running) return
+    if (immediate) void tick(activeGeneration)
+    else timer = setTimeout(() => tick(activeGeneration), intervalMs)
   }
 
   onUnmounted(stop)

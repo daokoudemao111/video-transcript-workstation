@@ -72,6 +72,7 @@ const detailId = ref<number | null>(null)
 const activeFilter = ref<TaskFilter>('all')
 const search = ref('')
 const loading = ref(true)
+const syncError = ref('')
 const importing = ref(false)
 const batchBusy = ref(false)
 const retryingId = ref<number | null>(null)
@@ -224,7 +225,7 @@ async function runBatch(command: BatchCommand) {
       showError(`操作已提交，但刷新任务列表失败：${refreshError.message}`)
     }
     batchBusy.value = false
-    if (tasks.value.some((task) => task.status === 'processing')) poller.start()
+    poller.start(false)
   }
 }
 
@@ -249,7 +250,7 @@ async function runRetry(id: number) {
       showError(`重试已提交，但刷新任务列表失败：${refreshError.message}`)
     }
     retryingId.value = null
-    if (tasks.value.some((task) => task.status === 'processing')) poller.start()
+    poller.start(false)
   }
 }
 
@@ -308,7 +309,7 @@ function coverSource(url: string) {
   return url
 }
 
-async function loadTranscript(taskId: number | null = detailId.value) {
+async function loadTranscript(taskId: number | null = detailId.value, background = false) {
   const requestId = ++transcriptRequestId
   transcriptError.value = ''
   if (taskId === null) {
@@ -316,7 +317,7 @@ async function loadTranscript(taskId: number | null = detailId.value) {
     transcriptLoading.value = false
     return
   }
-  transcriptLoading.value = true
+  transcriptLoading.value = !background || transcriptDetail.value?.task_id !== taskId
   try {
     const detail = await getTranscript(taskId)
     if (requestId === transcriptRequestId && detailId.value === taskId) {
@@ -365,13 +366,17 @@ async function generateTranscript() {
 }
 
 async function pollingRefresh() {
-  await refreshTasks({ reportError: loading.value })
-  if (detailTask.value?.status === 'processing') await loadTranscript()
+  const failure = await refreshTasks({ reportError: false })
+  syncError.value = failure ? `暂时无法获取最新任务状态，正在自动重新连接；当前显示为上次结果。${failure.message}` : ''
+  if (failure) throw failure
+  if (detailId.value !== null) await loadTranscript(detailId.value, true)
 }
 
 const poller = useTaskPolling(
   pollingRefresh,
-  () => tasks.value.some((task) => task.status === 'processing'),
+  () => tasks.value.some((task) => task.status === 'processing' || task.status === 'waiting'),
+  2000,
+  10000,
 )
 
 watch(detailId, (taskId) => void loadTranscript(taskId))
@@ -460,6 +465,7 @@ function finishDesktopSetup() {
     <p v-if="errorMessage" class="global-notice notice-error" role="alert">
       {{ errorMessage }}
     </p>
+    <p v-else-if="syncError" class="global-notice notice-error" role="status">{{ syncError }}</p>
 
     <main class="workspace">
       <nav class="navigation-rail" data-testid="navigation-rail" aria-label="工作台导航">

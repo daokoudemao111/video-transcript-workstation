@@ -38,6 +38,7 @@ def map_resolver_failure(error: ResolverFailure, label: str) -> PlatformError:
         "rate_limited": "request rate was limited",
         "not_found": "video was not found",
         "timeout": "metadata resolution timed out",
+        "session_refresh": "平台要求更新访问会话，请点击平台检查后重试；不一定是未登录",
     }
     return error_type(f"{label}: {messages.get(error.code, 'platform response failed')}")
 

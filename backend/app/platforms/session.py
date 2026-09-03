@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Any, ClassVar, Protocol
 
 from app.db.types import Platform
+from app.platforms.errors import ResolverFailure
 
 
 class SessionStatus(StrEnum):
+    CACHED = 'cached'
     LOGGED_OUT = "logged_out"
     LOGGING_IN = "logging_in"
     LOGGED_IN = "logged_in"
@@ -148,6 +150,30 @@ class PlaywrightBrowserSessionBackend:
             and bool(item.get("value"))
             for item in context.cookies()
         )
+
+    def verify_login(self, platform: Platform, url: str) -> bool:
+        """Fresh page evidence, unlike the inexpensive cached-cookie heuristic."""
+        context = self._contexts[platform]
+        page = context.pages[0] if context.pages else context.new_page()
+        response = page.goto(url, wait_until='domcontentloaded', timeout=15000)
+        if response is not None and response.status >= 400:
+            raise TimeoutError('platform page unavailable')
+        for _ in range(20):
+            for text in ('请完成安全验证', '拖动滑块'):
+                challenge = page.get_by_text(text, exact=False)
+                if challenge.count() and challenge.first.is_visible():
+                    raise PermissionError('platform verification required')
+            for marker in self._LOGIN_MARKERS[platform]:
+                account = page.locator(marker)
+                if account.count() and account.first.is_visible():
+                    return True
+            page.wait_for_timeout(250)
+        for text in ('登录', '扫码登录'):
+            login = page.get_by_text(text, exact=True)
+            if login.count() and login.first.is_visible():
+                return False
+        # A changed page or unavailable account marker is not proof of logout.
+        raise TimeoutError('could not confirm online login')
 
     def activate(self, platform: Platform, login_url: str) -> None:
         context = self._contexts.get(platform)
@@ -363,19 +389,23 @@ class PlatformSessionManager:
 
     def check(self, platform: Platform) -> SessionStatus:
         def action() -> SessionStatus:
+            opened_here = False
+            cached = self._load_cookie_cache(platform)
             try:
                 if platform not in self._opened or not self._backend.is_open(platform):
-                    cached = self._load_cookie_cache(platform)
-                    if self._has_login_cookie(platform, cached):
-                        self._cookie_cache[platform] = cached
-                        self._statuses[platform] = SessionStatus.LOGGED_IN
-                        return SessionStatus.LOGGED_IN
-                logged_in = self._backend.is_logged_in(platform)
+                    if not cached:
+                        self._statuses[platform] = SessionStatus.LOGGED_OUT
+                        return SessionStatus.LOGGED_OUT
+                    self._backend.open_background(platform, self._runtime_root / 'browsers' / platform.value,
+                                                  self.LOGIN_URLS[platform])
+                    self._opened.add(platform)
+                    opened_here = True
+                verify = getattr(self._backend, 'verify_login', None)
+                logged_in = verify(platform, self.LOGIN_URLS[platform]) if callable(verify) else self._backend.is_logged_in(platform)
             except PermissionError:
                 self._statuses[platform] = SessionStatus.VERIFICATION_REQUIRED
-            except Exception:  # noqa: BLE001 - platform/browser failures mean logged out
-                self._opened.discard(platform)
-                self._statuses[platform] = SessionStatus.LOGGED_OUT
+            except Exception:  # noqa: BLE001 - inability to verify must not erase credentials
+                self._statuses[platform] = SessionStatus.CACHED if cached else SessionStatus.LOGGED_OUT
             else:
                 if logged_in:
                     self._statuses[platform] = SessionStatus.LOGGED_IN
@@ -391,9 +421,22 @@ class PlatformSessionManager:
                         self._cookie_cache_path(platform).unlink()
                     except FileNotFoundError:
                         pass
+            finally:
+                if opened_here:
+                    self._backend.close_platform(platform)
+                    self._opened.discard(platform)
             return self._statuses[platform]
 
         return self._run(action)
+
+    def refresh_douyin_session(self) -> None:
+        status = self.check(Platform.DOUYIN)
+        if status is SessionStatus.VERIFICATION_REQUIRED:
+            raise ResolverFailure('verification_required', 'manual verification required')
+        if status in (SessionStatus.LOGGED_OUT, SessionStatus.EXPIRED):
+            raise ResolverFailure('login_required', 'login required')
+        # CACHED means inconclusive, not logged out. Let one fresh media request
+        # decide; check() preserves the last credential set in that case.
 
     def status(self, platform: Platform) -> SessionStatus:
         def action() -> SessionStatus:
@@ -401,7 +444,7 @@ class PlatformSessionManager:
                 cached = self._load_cookie_cache(platform)
                 if self._has_login_cookie(platform, cached):
                     self._cookie_cache[platform] = cached
-                    self._statuses[platform] = SessionStatus.LOGGED_IN
+                    self._statuses[platform] = SessionStatus.CACHED
             return self._statuses[platform]
 
         return self._run(action)

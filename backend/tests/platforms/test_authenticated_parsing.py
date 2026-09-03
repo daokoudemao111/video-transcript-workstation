@@ -69,7 +69,7 @@ def test_metadata_resolver_uses_and_removes_runtime_cookie_file(tmp_path: Path) 
     assert not runner.cookie_path.exists()
 
 
-def test_fresh_cookie_error_is_classified_as_login_required(tmp_path: Path) -> None:
+def test_fresh_cookie_error_does_not_imply_login_required(tmp_path: Path) -> None:
     from app.media.process import ProcessExecutionError
 
     runner = CookieRecordingRunner(
@@ -85,7 +85,7 @@ def test_fresh_cookie_error_is_classified_as_login_required(tmp_path: Path) -> N
     with pytest.raises(ResolverFailure) as captured:
         resolver.extract("https://www.douyin.com/video/7380000000000000000")
 
-    assert captured.value.code == "login_required"
+    assert captured.value.code == "session_refresh"
     assert "private-value" not in str(captured.value)
     assert runner.cookie_path is not None
     assert not runner.cookie_path.exists()

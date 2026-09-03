@@ -41,7 +41,7 @@ export type Platform = 'bilibili' | 'douyin'
 
 export interface PlatformSessionItem {
   platform: Platform
-  status: 'logged_out' | 'logging_in' | 'logged_in' | 'expired' | 'verification_required'
+  status: 'logged_out' | 'logging_in' | 'logged_in' | 'cached' | 'expired' | 'verification_required'
 }
 
 export interface PlatformQRLoginResult extends PlatformSessionItem {
