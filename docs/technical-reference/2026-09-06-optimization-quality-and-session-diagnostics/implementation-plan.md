@@ -17,4 +17,4 @@
 - [x] 运行相关测试、scripts/test.ps1、桌面测试/typecheck和只读诊断；环境门禁失败另记 verification.md。
 - [x] 独立代码评审并处理所有 Critical/Important 问题。
 - [x] 生成新本地安装包，检查内容和哈希；写 verification.md。
-- [ ] 提交当前测试分支；不合并 main、不推送 GitHub。
+- [x] 提交当前测试分支；不合并 main、不推送 GitHub。
