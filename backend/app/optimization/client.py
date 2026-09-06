@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from typing import Any
 
 import httpx
@@ -48,6 +49,10 @@ class OptimizationError(RuntimeError):
     pass
 
 
+class InvalidOptimizationResponse(OptimizationError):
+    pass
+
+
 class OnlineOptimizationClient:
     def __init__(self, config: EngineRuntimeChoice, client: httpx.Client) -> None:
         if (
@@ -64,15 +69,17 @@ class OnlineOptimizationClient:
         self._base_url = config.base_url.rstrip("/")
 
     def generate(self, prompt: str) -> OptimizationResult:
-        content = self._generate_content(prompt)
         try:
-            return self._parse_result(content)
-        except OptimizationError:
-            repaired = self._generate_content(
-                "请修复下面的模型输出，使其严格符合要求的 JSON 结构；只能修复格式，"
-                "不得增加原输出中没有的事实。\n待修复内容：\n" + content
+            return self._generate_and_parse(prompt)
+        except InvalidOptimizationResponse:
+            return self._generate_and_parse(
+                prompt
+                + "\n\n上一次返回未通过结构或内容质量校验。请重新依据上述原始 ASR "
+                "完整重新生成 summary、chapters、article 三部分；不得使用省略号、暂无或待补充等占位内容。"
             )
-            return self._parse_result(repaired)
+
+    def _generate_and_parse(self, prompt: str) -> OptimizationResult:
+        return self._parse_result(self._generate_content(prompt))
 
     def _generate_content(self, prompt: str) -> str:
         response = self._post(
@@ -157,7 +164,7 @@ class OnlineOptimizationClient:
                         texts.append(part["text"])
             if texts:
                 return "".join(texts)
-        raise OptimizationError("文稿优化服务返回了无效结果")
+        raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
 
     @classmethod
     def _chat_content(cls, response: httpx.Response) -> str:
@@ -166,9 +173,9 @@ class OnlineOptimizationClient:
             choice = payload["choices"][0]
             message = choice["message"]
         except (KeyError, IndexError, TypeError):
-            raise OptimizationError("文稿优化服务返回了无效结果") from None
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果") from None
         if not isinstance(choice, Mapping) or not isinstance(message, Mapping):
-            raise OptimizationError("文稿优化服务返回了无效结果")
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
         finish_reason = choice.get("finish_reason")
         if finish_reason == "length":
             raise OptimizationError("文稿优化输出超过长度限制并被截断")
@@ -178,7 +185,7 @@ class OnlineOptimizationClient:
         if isinstance(content, str):
             if content.strip():
                 return content
-            raise OptimizationError("文稿优化模型未返回最终正文")
+            raise InvalidOptimizationResponse("文稿优化模型未返回最终正文")
         if isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
             texts = [
                 part["text"]
@@ -190,17 +197,17 @@ class OnlineOptimizationClient:
             if texts and "".join(texts).strip():
                 return "".join(texts)
         if message.get("reasoning_content") is not None or content is None or content == "":
-            raise OptimizationError("文稿优化模型未返回最终正文")
-        raise OptimizationError("文稿优化服务返回了不支持的结果格式")
+            raise InvalidOptimizationResponse("文稿优化模型未返回最终正文")
+        raise InvalidOptimizationResponse("文稿优化服务返回了不支持的结果格式")
 
     @staticmethod
     def _response_json(response: httpx.Response) -> Mapping[str, Any]:
         try:
             payload = response.json()
         except (json.JSONDecodeError, UnicodeDecodeError):
-            raise OptimizationError("文稿优化服务返回了无效结果") from None
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果") from None
         if not isinstance(payload, Mapping):
-            raise OptimizationError("文稿优化服务返回了无效结果")
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
         return payload
 
     @staticmethod
@@ -218,19 +225,19 @@ class OnlineOptimizationClient:
                 if start < 0:
                     raise
                 payload, _end = json.JSONDecoder().raw_decode(stripped[start:])
-            if not isinstance(payload, dict) or not {
+            if not isinstance(payload, dict) or set(payload) != {
                 "summary", "chapters", "article"
-            }.issubset(payload):
+            }:
                 raise ValueError
             raw_chapters = payload["chapters"]
             if not isinstance(raw_chapters, list):
                 raise TypeError
             chapters: list[OptimizationChapter] = []
             for item in raw_chapters:
-                if not isinstance(item, dict) or not {
+                if not isinstance(item, dict) or set(item) != {
                     "start_ms", "end_ms", "title", "description"
-                }.issubset(item):
-                    continue
+                }:
+                    raise ValueError
                 start_ms = item["start_ms"]
                 end_ms = item["end_ms"]
                 if isinstance(start_ms, str) and start_ms.isdecimal():
@@ -249,7 +256,7 @@ class OnlineOptimizationClient:
                     or not isinstance(description, str)
                     or not description.strip()
                 ):
-                    continue
+                    raise ValueError
                 chapters.append(
                     OptimizationChapter(
                         start_ms=start_ms,
@@ -258,18 +265,17 @@ class OnlineOptimizationClient:
                         description=description,
                     )
                 )
-            chapters.sort(key=lambda item: (item.start_ms, item.end_ms))
-            non_overlapping_chapters: list[OptimizationChapter] = []
-            for chapter in chapters:
-                if non_overlapping_chapters and chapter.start_ms < non_overlapping_chapters[-1].end_ms:
-                    continue
-                non_overlapping_chapters.append(chapter)
+            if any(
+                chapter.start_ms < previous.end_ms
+                for previous, chapter in pairwise(chapters)
+            ):
+                raise ValueError
             result = OptimizationResult(
                 summary=payload["summary"],
-                chapters=tuple(non_overlapping_chapters),
+                chapters=tuple(chapters),
                 article=payload["article"],
             )
             validate_optimization(result)
             return result
         except (json.JSONDecodeError, TypeError, ValueError):
-            raise OptimizationError("文稿优化服务返回了无效结果") from None
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果") from None

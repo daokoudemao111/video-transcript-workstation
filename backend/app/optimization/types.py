@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from dataclasses import asdict, dataclass
 from typing import Any
 
 MAX_SERIALIZED_LENGTH = 2_000_000
+_PLACEHOLDER_TEXT = frozenset({"暂无", "暂无内容", "暂无总结", "待补充", "待完善", "无", "略", "省略"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,11 +47,16 @@ def parse_optimization(raw: str | None) -> tuple[OptimizationResult | None, bool
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
+        if _is_placeholder_text(raw):
+            return None, False
         return _legacy_result(raw), True
     if not isinstance(payload, dict) or payload.get("version") != 1:
         return _legacy_result(raw), True
-    result = _result_from_payload(payload)
-    validate_optimization(result)
+    try:
+        result = _result_from_payload(payload)
+        validate_optimization(result)
+    except (TypeError, ValueError):
+        return None, False
     return result, False
 
 
@@ -113,3 +120,13 @@ def _result_from_payload(payload: dict[str, Any]) -> OptimizationResult:
 def _require_text(value: object, label: str) -> None:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label}不能为空")
+    if _is_placeholder_text(value):
+        raise ValueError(f"{label}不能是占位内容")
+
+
+def _is_placeholder_text(value: str) -> bool:
+    meaningful = "".join(
+        character for character in value.strip()
+        if not unicodedata.category(character).startswith(("P", "S", "Z"))
+    ).casefold()
+    return not meaningful or meaningful in _PLACEHOLDER_TEXT

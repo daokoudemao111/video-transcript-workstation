@@ -230,6 +230,57 @@ def test_online_check_failure_preserves_saved_cookie(tmp_path: Path) -> None:
         manager.close()
 
 
+def test_online_check_exposes_safe_reason_without_exception_details(tmp_path: Path) -> None:
+    class OfflineBackend(FakeBrowserBackend):
+        def verify_login(self, platform, url):
+            raise TimeoutError('private host and cookie details')
+    cookie_path = tmp_path / 'browsers' / 'douyin' / 'cookies.json'
+    cookie_path.parent.mkdir(parents=True)
+    cookie_path.write_text('[{"name":"sessionid","value":"keep-me"}]')
+    manager = PlatformSessionManager(tmp_path, backend=OfflineBackend())
+    try:
+        assert manager.check(Platform.DOUYIN) is SessionStatus.CACHED
+        message = manager.check_message(Platform.DOUYIN)
+        assert message == '抖音页面连接超时，无法在线确认；已保留登录信息'
+        assert 'private' not in message
+        assert 'cookie' not in message.lower()
+    finally:
+        manager.close()
+
+
+def test_bilibili_online_check_does_not_show_douyin_label(tmp_path: Path) -> None:
+    class OfflineBackend(FakeBrowserBackend):
+        def verify_login(self, platform, url):
+            raise TimeoutError('unavailable')
+    cookie_path = tmp_path / 'browsers' / 'bilibili' / 'cookies.json'
+    cookie_path.parent.mkdir(parents=True)
+    cookie_path.write_text('[{"name":"SESSDATA","value":"keep-me"}]')
+    manager = PlatformSessionManager(tmp_path, backend=OfflineBackend())
+    try:
+        assert manager.check(Platform.BILIBILI) is SessionStatus.CACHED
+        assert manager.check_message(Platform.BILIBILI).startswith('B站页面连接超时')
+    finally:
+        manager.close()
+
+
+def test_browser_start_failure_has_distinct_safe_message(tmp_path: Path) -> None:
+    class BrokenBrowser(FakeBrowserBackend):
+        def open_background(self, platform, user_data_dir, login_url):
+            raise RuntimeError('C:/private/browser profile failed')
+    cookie_path = tmp_path / 'browsers' / 'douyin' / 'cookies.json'
+    cookie_path.parent.mkdir(parents=True)
+    cookie_path.write_text('[{"name":"sessionid","value":"keep-me"}]')
+    manager = PlatformSessionManager(tmp_path, backend=BrokenBrowser())
+    try:
+        assert manager.check(Platform.DOUYIN) is SessionStatus.CACHED
+        assert manager.check_message(Platform.DOUYIN) == (
+            '无法启动抖音登录检查浏览器；已保留登录信息'
+        )
+        assert 'private' not in manager.check_message(Platform.DOUYIN)
+    finally:
+        manager.close()
+
+
 def test_collection_page_uses_background_session_then_closes_it(tmp_path: Path) -> None:
     cookie_path = tmp_path / "browsers" / "douyin" / "cookies.json"
     cookie_path.parent.mkdir(parents=True)

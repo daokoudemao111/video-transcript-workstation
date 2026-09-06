@@ -13,6 +13,7 @@ from app.optimization.client import (
     OptimizationError,
 )
 from app.optimization.http_compat import provider_error_message, should_fallback
+from app.optimization.types import parse_optimization
 from pydantic import SecretStr
 
 VALID_PAYLOAD = {
@@ -241,10 +242,57 @@ def test_invalid_first_result_is_repaired_once() -> None:
 
     assert result.article == VALID_PAYLOAD["article"]
     assert len(prompts) == 2
-    assert "只能修复格式" in prompts[1]
+    assert "完整重新生成" in prompts[1]
+    assert "input" in prompts[1]
 
 
-def test_invalid_or_overlapping_chapters_do_not_discard_valid_article() -> None:
+@pytest.mark.parametrize("first_payload", [{}, {"output": []}])
+def test_empty_success_envelope_retries_from_original_asr(first_payload: object) -> None:
+    prompts: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["input"][1]["content"]
+        prompts.append(prompt)
+        payload = first_payload if len(prompts) == 1 else {"output_text": VALID_JSON}
+        return httpx.Response(200, json=payload, request=request)
+
+    assert make_client(transport).generate("原始 ASR 全文").summary == "总结"
+    assert len(prompts) == 2
+    assert "原始 ASR 全文" in prompts[1]
+    assert "完整重新生成" in prompts[1]
+
+
+@pytest.mark.parametrize("value", ["...", "……", "---", "暂无", "待补充"])
+def test_placeholder_only_optimization_is_rejected(value: str) -> None:
+    payload = {**VALID_PAYLOAD, "summary": value, "article": value}
+    with pytest.raises(OptimizationError, match="无效结果"):
+        OnlineOptimizationClient._parse_result(json.dumps(payload, ensure_ascii=False))
+
+
+def test_invalid_content_retries_from_original_asr_instead_of_repairing_bad_output() -> None:
+    prompts: list[str] = []
+    invalid = json.dumps({**VALID_PAYLOAD, "summary": "...", "article": "..."})
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["input"][1]["content"]
+        prompts.append(prompt)
+        content = invalid if len(prompts) == 1 else VALID_JSON
+        return httpx.Response(200, json={"output_text": content}, request=request)
+
+    assert make_client(transport).generate("原始 ASR 全文").article == "整理后的正文"
+    assert len(prompts) == 2
+    assert "原始 ASR 全文" in prompts[1]
+    assert invalid not in prompts[1]
+    assert "完整重新生成" in prompts[1]
+
+
+def test_previously_saved_placeholder_result_is_treated_as_unavailable() -> None:
+    saved = json.dumps({"version": 1, **VALID_PAYLOAD, "summary": "...", "article": "..."})
+    assert parse_optimization(saved) == (None, False)
+    assert parse_optimization("...") == (None, False)
+
+
+def test_invalid_or_overlapping_chapters_trigger_full_regeneration() -> None:
     payload = {
         "summary": "总结仍然有效",
         "chapters": [
@@ -271,14 +319,38 @@ def test_invalid_or_overlapping_chapters_do_not_discard_valid_article() -> None:
         "article": "这篇整理正文不能因为章节异常而丢失。",
     }
 
+    prompts: list[str] = []
+
     def transport(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"output_text": json.dumps(payload)}, request=request)
+        prompts.append(json.loads(request.content)["input"][1]["content"])
+        content = json.dumps(payload) if len(prompts) == 1 else VALID_JSON
+        return httpx.Response(200, json={"output_text": content}, request=request)
 
     result = make_client(transport).generate("input")
 
-    assert result.summary == "总结仍然有效"
-    assert result.article == "这篇整理正文不能因为章节异常而丢失。"
+    assert len(prompts) == 2
+    assert "完整重新生成" in prompts[1]
+    assert result.summary == "总结"
+    assert result.article == "整理后的正文"
     assert [chapter.title for chapter in result.chapters] == ["开场"]
+
+
+@pytest.mark.parametrize("extra_location", ["top", "chapter"])
+def test_extra_model_fields_trigger_full_regeneration(extra_location: str) -> None:
+    invalid = json.loads(VALID_JSON)
+    if extra_location == "top":
+        invalid["extra"] = "unexpected"
+    else:
+        invalid["chapters"][0]["extra"] = "unexpected"
+    prompts: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["input"][1]["content"])
+        content = json.dumps(invalid) if len(prompts) == 1 else VALID_JSON
+        return httpx.Response(200, json={"output_text": content}, request=request)
+
+    assert make_client(transport).generate("原始 ASR").summary == "总结"
+    assert len(prompts) == 2
 
 
 def test_missing_model_error_is_sanitized() -> None:

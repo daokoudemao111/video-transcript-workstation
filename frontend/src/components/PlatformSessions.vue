@@ -109,7 +109,7 @@ async function checkQRLogin() {
       stopQRCheck()
       qrOpen.value = false
       qrImage.value = null
-      error.value = `${platformLabels[platform]}登录成功`
+      error.value = ''
       return
     }
     if (result.status === 'expired' || result.status === 'verification_required') {
@@ -149,7 +149,11 @@ async function check(platform: Platform) {
   try {
     const result = await checkPlatformSession(platform)
     sessions.value = sessions.value.map((item) => item.platform === platform ? result : item)
-    if (result.status === 'cached') error.value = '暂时无法在线确认登录，已保留登录信息；请稍后检查或在平台页面确认。'
+    error.value = result.status === 'logged_in'
+      ? ''
+      : result.message || (result.status === 'cached'
+        ? '暂时无法在线确认登录，已保留登录信息；请稍后检查或在平台页面确认。'
+        : '')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '检查登录状态失败'
   } finally {

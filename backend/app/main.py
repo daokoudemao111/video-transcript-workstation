@@ -274,7 +274,11 @@ def create_app(
             status = platform_sessions.check(selected)
         except Exception as error:
             raise HTTPException(status_code=503, detail="无法检查平台登录状态，请重试") from error
-        return {"platform": selected.value, "status": status.value}
+        message_reader = getattr(platform_sessions, "check_message", None)
+        result = {"platform": selected.value, "status": status.value}
+        if callable(message_reader):
+            result["message"] = message_reader(selected)
+        return result
 
     def require_collection_service() -> CollectionService:
         return collections

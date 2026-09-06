@@ -188,6 +188,46 @@ describe('workstation', () => {
     expect(wrapper.text()).toContain('请先完成B站登录，再读取收藏夹')
   })
 
+  it('shows the safe backend reason when a login check is inconclusive', async () => {
+    vi.mocked(api.listPlatformSessions).mockResolvedValue([
+      { platform: 'bilibili', status: 'logged_in' },
+      { platform: 'douyin', status: 'cached' },
+    ])
+    vi.mocked(api.checkPlatformSession).mockResolvedValue({
+      platform: 'douyin',
+      status: 'cached',
+      message: '平台页面结构已变化，无法确认账号状态；已保留登录信息',
+    })
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('[data-testid="nav-collections"]').trigger('click')
+    await flushPromises()
+    const checks = wrapper.findAll('button').filter(button => button.text() === '检查')
+    await checks[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('平台页面结构已变化，无法确认账号状态')
+  })
+
+  it('updates a confirmed login without showing the success message as an error', async () => {
+    vi.mocked(api.listPlatformSessions).mockResolvedValue([
+      { platform: 'bilibili', status: 'logged_in' },
+      { platform: 'douyin', status: 'cached' },
+    ])
+    vi.mocked(api.checkPlatformSession).mockResolvedValue({
+      platform: 'douyin',
+      status: 'logged_in',
+      message: '已通过平台页面在线确认登录',
+    })
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('[data-testid="nav-collections"]').trigger('click')
+    const checks = wrapper.findAll('button').filter(button => button.text() === '检查')
+    await checks[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('抖音已登录')
+    expect(wrapper.text()).not.toContain('已通过平台页面在线确认登录')
+  })
+
   it('closes the embedded QR dialog without affecting the workbench', async () => {
     const wrapper = mount(App)
     await flushPromises()
@@ -224,6 +264,7 @@ describe('workstation', () => {
       expect(api.pollPlatformQRLogin).toHaveBeenCalledWith('bilibili')
       expect(wrapper.find('[data-testid="qr-login-dialog"]').exists()).toBe(false)
       expect(wrapper.text()).toContain('已登录')
+      expect(wrapper.find('.notice-error').exists()).toBe(false)
       wrapper.unmount()
     } finally {
       vi.useRealTimers()
