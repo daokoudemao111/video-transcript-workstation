@@ -512,7 +512,22 @@ def test_section_methods_send_distinct_schemas_and_examples() -> None:
         "required": ["article"],
         "properties": {"article": {"type": "string", "minLength": 1}},
     }
-    assert all("示例" in example for example in examples.values())
+    assert examples["summary"].endswith(
+        '返回格式示例：{"summary":"视频的完整中文总结"}'
+    )
+    assert examples["chapters"].endswith(
+        '返回格式示例：{"chapters":[{"start_ms":0,"end_ms":1000,'
+        '"title":"章节标题","description":"章节说明"}]}'
+    )
+    assert examples["article"].endswith(
+        '返回格式示例：{"article":"依据 ASR 整理的完整中文正文"}'
+    )
+    assert '"chapters"' not in examples["summary"]
+    assert '"article"' not in examples["summary"]
+    assert '"summary"' not in examples["chapters"]
+    assert '"article"' not in examples["chapters"]
+    assert '"summary"' not in examples["article"]
+    assert '"chapters"' not in examples["article"]
 
 
 def test_empty_summary_retries_only_summary_from_complete_original_asr() -> None:
@@ -622,3 +637,56 @@ def test_section_provider_error_is_not_retried() -> None:
         make_client(transport).generate_summary("完整 ASR")
 
     assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "invalid_content",
+    [
+        '说明前缀{"summary":"错误接受的总结"}',
+        '{"summary":"错误接受的总结"}说明尾缀',
+        '{"summary":"错误接受的总结"}{"article":"额外对象"}',
+    ],
+)
+def test_section_json_wrapper_retries_once_from_complete_original_asr(
+    invalid_content: str,
+) -> None:
+    prompts: list[str] = []
+    original_asr = "[0-1000] 不得裁剪的完整原始 ASR。"
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["input"][1]["content"]
+        prompts.append(prompt)
+        content = invalid_content if len(prompts) == 1 else '{"summary":"有效总结"}'
+        return httpx.Response(200, json={"output_text": content}, request=request)
+
+    assert make_client(transport).generate_summary(original_asr) == "有效总结"
+    assert len(prompts) == 2
+    assert original_asr in prompts[1]
+    assert invalid_content not in prompts[1]
+
+
+def test_numeric_string_chapter_timestamps_retry_then_report_chapter_generation() -> None:
+    invalid = json.dumps(
+        {
+            "chapters": [
+                {
+                    "start_ms": "0",
+                    "end_ms": "1000",
+                    "title": "开场",
+                    "description": "章节说明",
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    calls = 0
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"output_text": invalid}, request=request)
+
+    with pytest.raises(OptimizationError, match="^章节生成："):
+        make_client(transport).generate_chapters("完整 ASR")
+
+    assert calls == 2

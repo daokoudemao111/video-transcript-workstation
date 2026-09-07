@@ -326,13 +326,7 @@ class OnlineOptimizationClient:
             if separator and first_line.casefold() in {"```", "```json"}:
                 stripped = remainder[:-3].strip()
         try:
-            try:
-                payload = json.loads(stripped)
-            except json.JSONDecodeError:
-                start = stripped.find("{")
-                if start < 0:
-                    raise
-                payload, _end = json.JSONDecoder().raw_decode(stripped[start:])
+            payload = json.loads(stripped)
             if not isinstance(payload, dict):
                 raise TypeError
             return payload
@@ -381,10 +375,6 @@ class OnlineOptimizationClient:
                 raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
             start_ms = item["start_ms"]
             end_ms = item["end_ms"]
-            if isinstance(start_ms, str) and start_ms.isdecimal():
-                start_ms = int(start_ms)
-            if isinstance(end_ms, str) and end_ms.isdecimal():
-                end_ms = int(end_ms)
             title = item["title"]
             description = item["description"]
             if (
