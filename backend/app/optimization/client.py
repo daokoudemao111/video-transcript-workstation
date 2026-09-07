@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+import unicodedata
+from collections.abc import Callable, Mapping, Sequence
 from itertools import pairwise
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
@@ -44,6 +45,36 @@ OPTIMIZATION_SCHEMA: dict[str, Any] = {
     },
 }
 
+SUMMARY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["summary"],
+    "properties": {"summary": {"type": "string", "minLength": 1}},
+}
+
+CHAPTERS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["chapters"],
+    "properties": {"chapters": OPTIMIZATION_SCHEMA["properties"]["chapters"]},
+}
+
+ARTICLE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["article"],
+    "properties": {"article": {"type": "string", "minLength": 1}},
+}
+
+SECTION_SYSTEM_PROMPT = """你是中文视频文字稿编辑。只能依据用户提供的 ASR 内容生成结果，
+不得虚构事实；必须保留原文中的人名、专有名词、数字和单位。章节时间必须使用输入中的绝对毫秒时间。
+只输出用户本次指定部分的合法 JSON，不要输出 Markdown 或解释。"""
+
+_PLACEHOLDER_TEXT = frozenset(
+    {"暂无", "暂无内容", "暂无总结", "待补充", "待完善", "无", "略", "省略"}
+)
+_SectionResult = TypeVar("_SectionResult")
+
 
 class OptimizationError(RuntimeError):
     pass
@@ -78,23 +109,100 @@ class OnlineOptimizationClient:
                 "完整重新生成 summary、chapters、article 三部分；不得使用省略号、暂无或待补充等占位内容。"
             )
 
+    def generate_summary(self, prompt: str) -> str:
+        return self._generate_section(
+            prompt,
+            section="summary",
+            label="摘要",
+            schema=SUMMARY_SCHEMA,
+            example='{"summary":"视频的完整中文总结"}',
+            parser=self._parse_summary,
+        )
+
+    def generate_chapters(self, prompt: str) -> tuple[OptimizationChapter, ...]:
+        return self._generate_section(
+            prompt,
+            section="chapters",
+            label="章节",
+            schema=CHAPTERS_SCHEMA,
+            example=(
+                '{"chapters":[{"start_ms":0,"end_ms":1000,'
+                '"title":"章节标题","description":"章节说明"}]}'
+            ),
+            parser=self._parse_chapters,
+        )
+
+    def generate_article(self, prompt: str) -> str:
+        return self._generate_section(
+            prompt,
+            section="article",
+            label="正文",
+            schema=ARTICLE_SCHEMA,
+            example='{"article":"依据 ASR 整理的完整中文正文"}',
+            parser=self._parse_article,
+        )
+
+    def _generate_section(
+        self,
+        prompt: str,
+        *,
+        section: str,
+        label: str,
+        schema: dict[str, Any],
+        example: str,
+        parser: Callable[[str], _SectionResult],
+    ) -> _SectionResult:
+        last_error: InvalidOptimizationResponse | None = None
+        for attempt in range(2):
+            try:
+                content = self._generate_content(
+                    self._section_prompt(prompt, section, example, retry=bool(attempt)),
+                    schema=schema,
+                    schema_name=f"optimized_{section}",
+                    system_prompt=SECTION_SYSTEM_PROMPT,
+                )
+                return parser(content)
+            except InvalidOptimizationResponse as error:
+                last_error = error
+            except OptimizationError as error:
+                raise OptimizationError(f"{label}生成：{error}") from None
+        assert last_error is not None
+        raise OptimizationError(f"{label}生成：{last_error}")
+
+    @staticmethod
+    def _section_prompt(prompt: str, section: str, example: str, *, retry: bool) -> str:
+        retry_instruction = ""
+        if retry:
+            retry_instruction = "\n上一次本部分返回未通过校验。请重新生成本部分，不要使用占位内容。"
+        return (
+            f"{prompt}\n\n本次仅生成 {section} 部分。"
+            f"返回格式示例：{example}{retry_instruction}"
+        )
+
     def _generate_and_parse(self, prompt: str) -> OptimizationResult:
         return self._parse_result(self._generate_content(prompt))
 
-    def _generate_content(self, prompt: str) -> str:
+    def _generate_content(
+        self,
+        prompt: str,
+        *,
+        schema: dict[str, Any] = OPTIMIZATION_SCHEMA,
+        schema_name: str = "optimized_transcript",
+        system_prompt: str = SYSTEM_PROMPT,
+    ) -> str:
         response = self._post(
             f"{self._base_url}/responses",
             {
                 "model": self._config.model,
                 "input": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt},
                 ],
                 "text": {
                     "format": {
                         "type": "json_schema",
-                        "name": "optimized_transcript",
-                        "schema": OPTIMIZATION_SCHEMA,
+                        "name": schema_name,
+                        "schema": schema,
                     }
                 },
                 "max_output_tokens": 8192,
@@ -106,7 +214,7 @@ class OnlineOptimizationClient:
                 {
                     "model": self._config.model,
                     "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": prompt},
                     ],
                     "response_format": {"type": "json_object"},
@@ -211,7 +319,7 @@ class OnlineOptimizationClient:
         return payload
 
     @staticmethod
-    def _parse_result(content: str) -> OptimizationResult:
+    def _parse_json_object(content: str) -> dict[str, Any]:
         stripped = content.strip()
         if stripped.startswith("```") and stripped.endswith("```"):
             first_line, separator, remainder = stripped.partition("\n")
@@ -225,57 +333,109 @@ class OnlineOptimizationClient:
                 if start < 0:
                     raise
                 payload, _end = json.JSONDecoder().raw_decode(stripped[start:])
-            if not isinstance(payload, dict) or set(payload) != {
-                "summary", "chapters", "article"
-            }:
-                raise ValueError
-            raw_chapters = payload["chapters"]
-            if not isinstance(raw_chapters, list):
+            if not isinstance(payload, dict):
                 raise TypeError
-            chapters: list[OptimizationChapter] = []
-            for item in raw_chapters:
-                if not isinstance(item, dict) or set(item) != {
-                    "start_ms", "end_ms", "title", "description"
-                }:
-                    raise ValueError
-                start_ms = item["start_ms"]
-                end_ms = item["end_ms"]
-                if isinstance(start_ms, str) and start_ms.isdecimal():
-                    start_ms = int(start_ms)
-                if isinstance(end_ms, str) and end_ms.isdecimal():
-                    end_ms = int(end_ms)
-                title = item["title"]
-                description = item["description"]
-                if (
-                    type(start_ms) is not int
-                    or type(end_ms) is not int
-                    or start_ms < 0
-                    or start_ms >= end_ms
-                    or not isinstance(title, str)
-                    or not title.strip()
-                    or not isinstance(description, str)
-                    or not description.strip()
-                ):
-                    raise ValueError
-                chapters.append(
-                    OptimizationChapter(
-                        start_ms=start_ms,
-                        end_ms=end_ms,
-                        title=title,
-                        description=description,
-                    )
-                )
-            if any(
-                chapter.start_ms < previous.end_ms
-                for previous, chapter in pairwise(chapters)
+            return payload
+        except (json.JSONDecodeError, TypeError, ValueError):
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果") from None
+
+    @classmethod
+    def _parse_summary(cls, content: str) -> str:
+        payload = cls._parse_json_object(content)
+        if set(payload) != {"summary"}:
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+        return cls._require_section_text(payload["summary"])
+
+    @classmethod
+    def _parse_chapters(cls, content: str) -> tuple[OptimizationChapter, ...]:
+        payload = cls._parse_json_object(content)
+        if set(payload) != {"chapters"}:
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+        return cls._parse_chapter_list(payload["chapters"])
+
+    @classmethod
+    def _parse_article(cls, content: str) -> str:
+        payload = cls._parse_json_object(content)
+        if set(payload) != {"article"}:
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+        return cls._require_section_text(payload["article"])
+
+    @staticmethod
+    def _require_section_text(value: object) -> str:
+        if not isinstance(value, str) or not value.strip() or _is_placeholder_text(value):
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+        return value
+
+    @staticmethod
+    def _parse_chapter_list(raw_chapters: object) -> tuple[OptimizationChapter, ...]:
+        if not isinstance(raw_chapters, list):
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+        chapters: list[OptimizationChapter] = []
+        for item in raw_chapters:
+            if not isinstance(item, dict) or set(item) != {
+                "start_ms",
+                "end_ms",
+                "title",
+                "description",
+            }:
+                raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+            start_ms = item["start_ms"]
+            end_ms = item["end_ms"]
+            if isinstance(start_ms, str) and start_ms.isdecimal():
+                start_ms = int(start_ms)
+            if isinstance(end_ms, str) and end_ms.isdecimal():
+                end_ms = int(end_ms)
+            title = item["title"]
+            description = item["description"]
+            if (
+                type(start_ms) is not int
+                or type(end_ms) is not int
+                or start_ms < 0
+                or start_ms >= end_ms
+                or not isinstance(title, str)
+                or not title.strip()
+                or _is_placeholder_text(title)
+                or not isinstance(description, str)
+                or not description.strip()
+                or _is_placeholder_text(description)
             ):
+                raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+            chapters.append(
+                OptimizationChapter(
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    title=title,
+                    description=description,
+                )
+            )
+        if any(
+            chapter.start_ms < previous.end_ms
+            for previous, chapter in pairwise(chapters)
+        ):
+            raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+        return tuple(chapters)
+
+    @classmethod
+    def _parse_result(cls, content: str) -> OptimizationResult:
+        payload = cls._parse_json_object(content)
+        try:
+            if set(payload) != {"summary", "chapters", "article"}:
                 raise ValueError
             result = OptimizationResult(
                 summary=payload["summary"],
-                chapters=tuple(chapters),
+                chapters=cls._parse_chapter_list(payload["chapters"]),
                 article=payload["article"],
             )
             validate_optimization(result)
             return result
-        except (json.JSONDecodeError, TypeError, ValueError):
+        except (TypeError, ValueError, InvalidOptimizationResponse):
             raise InvalidOptimizationResponse("文稿优化服务返回了无效结果") from None
+
+
+def _is_placeholder_text(value: str) -> bool:
+    meaningful = "".join(
+        character
+        for character in value.strip()
+        if not unicodedata.category(character).startswith(("P", "S", "Z"))
+    ).casefold()
+    return not meaningful or meaningful in _PLACEHOLDER_TEXT

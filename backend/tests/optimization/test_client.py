@@ -462,3 +462,163 @@ def test_chat_content_parts_are_joined_without_using_reasoning() -> None:
     result = make_client(transport).generate("input")
 
     assert result.article == "整理后的正文"
+
+
+def test_section_methods_send_distinct_schemas_and_examples() -> None:
+    schemas: dict[str, dict[str, object]] = {}
+    examples: dict[str, str] = {}
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        schema_format = payload["text"]["format"]
+        schema = schema_format["schema"]
+        section = schema_format["name"].removeprefix("optimized_")
+        schemas[section] = schema
+        examples[section] = payload["input"][1]["content"]
+        content_by_section = {
+            "summary": json.dumps({"summary": "独立总结"}, ensure_ascii=False),
+            "chapters": json.dumps(
+                {"chapters": VALID_PAYLOAD["chapters"]}, ensure_ascii=False
+            ),
+            "article": json.dumps({"article": "独立正文"}, ensure_ascii=False),
+        }
+        return httpx.Response(
+            200, json={"output_text": content_by_section[section]}, request=request
+        )
+
+    client = make_client(transport)
+
+    assert client.generate_summary("完整 ASR") == "独立总结"
+    assert client.generate_chapters("完整 ASR")[0].title == "开场"
+    assert client.generate_article("完整 ASR") == "独立正文"
+    assert set(schemas) == {"summary", "chapters", "article"}
+    assert schemas["summary"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["summary"],
+        "properties": {"summary": {"type": "string", "minLength": 1}},
+    }
+    assert schemas["chapters"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["chapters"],
+        "properties": {
+            "chapters": OPTIMIZATION_SCHEMA["properties"]["chapters"],
+        },
+    }
+    assert schemas["article"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["article"],
+        "properties": {"article": {"type": "string", "minLength": 1}},
+    }
+    assert all("示例" in example for example in examples.values())
+
+
+def test_empty_summary_retries_only_summary_from_complete_original_asr() -> None:
+    requests: list[dict[str, object]] = []
+    original_asr = "[0-1000] 这是必须完整保留的原始 ASR。"
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload)
+        content = '{"summary": ""}' if len(requests) == 1 else '{"summary": "有效总结"}'
+        return httpx.Response(200, json={"output_text": content}, request=request)
+
+    assert make_client(transport).generate_summary(original_asr) == "有效总结"
+    assert len(requests) == 2
+    assert [item["text"]["format"]["name"] for item in requests] == [
+        "optimized_summary",
+        "optimized_summary",
+    ]
+    assert original_asr in requests[1]["input"][1]["content"]
+
+
+def test_malformed_chapter_structure_reports_chapter_generation() -> None:
+    malformed = json.dumps(
+        {"chapters": [{"start_ms": 0, "end_ms": 1000, "title": "缺少说明"}]},
+        ensure_ascii=False,
+    )
+    calls = 0
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"output_text": malformed}, request=request)
+
+    with pytest.raises(OptimizationError, match="^章节生成：") as caught:
+        make_client(transport).generate_chapters("完整 ASR")
+
+    assert calls == 2
+    assert malformed not in str(caught.value)
+
+
+def test_placeholder_article_is_rejected() -> None:
+    calls = 0
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={"output_text": json.dumps({"article": "暂无"}, ensure_ascii=False)},
+            request=request,
+        )
+
+    with pytest.raises(OptimizationError, match="^正文生成："):
+        make_client(transport).generate_article("完整 ASR")
+
+    assert calls == 2
+
+
+def test_section_retry_keeps_original_asr_and_excludes_first_raw_response() -> None:
+    prompts: list[str] = []
+    original_asr = "[0-1000] 不能截断的完整 ASR 正文。"
+    first_raw_response = '{"article": ""}'
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["input"][1]["content"]
+        prompts.append(prompt)
+        content = first_raw_response if len(prompts) == 1 else '{"article": "有效正文"}'
+        return httpx.Response(200, json={"output_text": content}, request=request)
+
+    assert make_client(transport).generate_article(original_asr) == "有效正文"
+    assert len(prompts) == 2
+    assert original_asr in prompts[1]
+    assert first_raw_response not in prompts[1]
+
+
+def test_section_request_falls_back_to_chat_completions() -> None:
+    urls: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if str(request.url).endswith("/responses"):
+            return httpx.Response(400, request=request)
+        payload = json.loads(request.content)
+        assert payload["response_format"] == {"type": "json_object"}
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"article": "兼容正文"}'}}]},
+            request=request,
+        )
+
+    assert make_client(transport).generate_article("完整 ASR") == "兼容正文"
+    assert urls == [
+        "https://api.example/v1/responses",
+        "https://api.example/v1/chat/completions",
+    ]
+
+
+def test_section_provider_error_is_not_retried() -> None:
+    calls = 0
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, request=request)
+
+    with pytest.raises(OptimizationError, match="^摘要生成："):
+        make_client(transport).generate_summary("完整 ASR")
+
+    assert calls == 1
