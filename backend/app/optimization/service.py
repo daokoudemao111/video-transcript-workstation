@@ -1,16 +1,26 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Protocol
+from collections.abc import Callable, Sequence
+from typing import Protocol, TypeVar
 
 from app.optimization.client import OptimizationError
-from app.optimization.types import OptimizationResult, validate_optimization
+from app.optimization.types import (
+    OptimizationChapter,
+    OptimizationResult,
+    validate_optimization,
+)
 from app.transcripts.repository import TranscriptRepository
 from app.transcripts.types import TimelineSegmentView
 
+_SectionResult = TypeVar("_SectionResult")
+
 
 class OptimizationClient(Protocol):
-    def generate(self, prompt: str) -> OptimizationResult: ...
+    def generate_summary(self, prompt: str) -> str: ...
+
+    def generate_chapters(self, prompt: str) -> tuple[OptimizationChapter, ...]: ...
+
+    def generate_article(self, prompt: str) -> str: ...
 
 
 class TranscriptOptimizationService:
@@ -35,23 +45,39 @@ class TranscriptOptimizationService:
         chunks = self._split_segments(source.segments)
         chunk_results: list[OptimizationResult] = []
         for index, chunk in enumerate(chunks, start=1):
-            try:
-                chunk_results.append(
-                    self._client.generate(self._chunk_prompt(chunk, index, len(chunks)))
-                )
-            except OptimizationError as error:
-                raise OptimizationError(f"第 {index}/{len(chunks)} 块：{error}") from None
+            prompt = self._chunk_prompt(chunk, index, len(chunks))
+            summary = self._generate_section(
+                "摘要", index, len(chunks), self._client.generate_summary, prompt
+            )
+            chapters = self._generate_section(
+                "章节", index, len(chunks), self._client.generate_chapters, prompt
+            )
+            article = self._generate_section(
+                "正文", index, len(chunks), self._client.generate_article, prompt
+            )
+            chunk_results.append(
+                OptimizationResult(summary=summary, chapters=chapters, article=article)
+            )
         if len(chunk_results) == 1:
             result = chunk_results[0]
         else:
             try:
-                summary_result = self._client.generate(self._summary_prompt(chunk_results))
+                summary = self._client.generate_summary(
+                    self._summary_prompt([result.summary for result in chunk_results])
+                )
             except OptimizationError as error:
-                raise OptimizationError(f"全局内容总结：{error}") from None
+                raise OptimizationError(f"全局摘要：{error}") from None
             result = OptimizationResult(
-                summary=summary_result.summary,
+                summary=summary,
                 chapters=tuple(
-                    chapter for chunk_result in chunk_results for chapter in chunk_result.chapters
+                    sorted(
+                        (
+                            chapter
+                            for chunk_result in chunk_results
+                            for chapter in chunk_result.chapters
+                        ),
+                        key=lambda chapter: (chapter.start_ms, chapter.end_ms),
+                    )
                 ),
                 article="\n\n".join(chunk_result.article for chunk_result in chunk_results),
             )
@@ -60,6 +86,19 @@ class TranscriptOptimizationService:
         except (TypeError, ValueError):
             raise OptimizationError("最终优化稿结构无效") from None
         return self._repository.save_optimization(task_id, result)
+
+    @staticmethod
+    def _generate_section(
+        section: str,
+        index: int,
+        total: int,
+        generate: Callable[[str], _SectionResult],
+        prompt: str,
+    ) -> _SectionResult:
+        try:
+            return generate(prompt)
+        except OptimizationError as error:
+            raise OptimizationError(f"第 {index}/{total} 块{section}：{error}") from None
 
     def _split_segments(
         self, segments: Sequence[TimelineSegmentView]
@@ -94,12 +133,11 @@ class TranscriptOptimizationService:
         )
 
     @staticmethod
-    def _summary_prompt(results: Sequence[OptimizationResult]) -> str:
+    def _summary_prompt(summaries: Sequence[str]) -> str:
         summaries = "\n".join(
-            f"第 {index} 块：{result.summary}" for index, result in enumerate(results, start=1)
+            f"第 {index} 块：{summary}" for index, summary in enumerate(summaries, start=1)
         )
         return (
-            "请根据以下各分块摘要生成整段视频的全局总结。"
-            "仍需返回完整 JSON；summary 填写全局总结，chapters 可为空数组，article 可填写摘要占位。\n"
+            "请根据以下各分块摘要生成整段视频的全局总结。\n"
             f"{summaries}"
         )
