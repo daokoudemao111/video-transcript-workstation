@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -15,11 +15,15 @@ _FIELDS = ('format_id', 'ext', 'vcodec', 'acodec', 'width', 'height', 'fps',
            'tbr', 'abr', 'vbr', 'filesize', 'filesize_approx', 'quality', 'preference')
 
 
-def _media_fields(source: Mapping[str, Any]) -> dict[str, Any]:
+def _media_fields(
+    source: Mapping[str, Any], *, trusted_fake_ip_domains: Collection[str] = (),
+) -> dict[str, Any]:
     result = {key: source[key] for key in _FIELDS if key in source}
     url = source.get('url')
     if isinstance(url, str) and url:
-        result['url'] = resolve_public_url(url).url
+        result['url'] = resolve_public_url(
+            url, trusted_fake_ip_domains=trusted_fake_ip_domains,
+        ).url
     headers = source.get('http_headers')
     if isinstance(headers, Mapping):
         result['http_headers'] = {
@@ -34,13 +38,14 @@ def _media_fields(source: Mapping[str, Any]) -> dict[str, Any]:
 @contextmanager
 def temporary_download_info(
     runtime_root: Path, payload: Mapping[str, Any], video_id: str,
+    *, trusted_fake_ip_domains: Collection[str] = (),
 ) -> Iterator[Path | None]:
     if str(payload.get('id')) != video_id:
         raise ResolverFailure('response', 'resolved video ID mismatch')
-    info = _media_fields(payload)
+    info = _media_fields(payload, trusted_fake_ip_domains=trusted_fake_ip_domains)
     formats = payload.get('formats')
     if isinstance(formats, list):
-        info['formats'] = [_media_fields(item) for item in formats
+        info['formats'] = [_media_fields(item, trusted_fake_ip_domains=trusted_fake_ip_domains) for item in formats
                            if isinstance(item, Mapping) and item.get('url')]
     if not info.get('url') and not info.get('formats'):
         yield None

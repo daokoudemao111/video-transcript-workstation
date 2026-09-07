@@ -34,6 +34,7 @@ _MESSAGES = {
     'timeout': '下载连接超时，自动恢复未成功，请检查网络后重试',
     'response': '抖音下载返回异常，请查看本地脱敏诊断记录',
 }
+_DOUYIN_MEDIA_TRUSTED_FAKE_IP_DOMAINS = ('douyinvod.com',)
 
 
 def _record(root: Path, video_id: str, attempt: int, stage: str, code: str) -> None:
@@ -69,7 +70,12 @@ def download_douyin(
             snapshot = resolver.download_snapshot(video.url, refresh=attempt > 0,
                                                   cancel_requested=cancel)
             with (
-                temporary_download_info(root, snapshot.payload, video.video_id) as info_path,
+                temporary_download_info(
+                    root,
+                    snapshot.payload,
+                    video.video_id,
+                    trusted_fake_ip_domains=_DOUYIN_MEDIA_TRUSTED_FAKE_IP_DOMAINS,
+                ) as info_path,
                 temporary_cookie_file(root, snapshot.cookies) as cookie_path,
             ):
                 args = list(arguments)
