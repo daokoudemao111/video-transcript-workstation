@@ -91,11 +91,13 @@ class RecordingClient:
         fail_chunk: int | None = None,
         fail_global_summary: bool = False,
         invalid_result: bool = False,
+        empty_chapter_chunk: int | None = None,
     ) -> None:
         self.fail_section = fail_section
         self.fail_chunk = fail_chunk
         self.fail_global_summary = fail_global_summary
         self.invalid_result = invalid_result
+        self.empty_chapter_chunk = empty_chapter_chunk
         self.calls: list[tuple[str, str]] = []
         self.chunk_articles: list[str] = []
         self.chunk_summaries: list[str] = []
@@ -118,6 +120,8 @@ class RecordingClient:
         self.calls.append(("chapters", prompt))
         if self.fail_section == "chapters" and self.chunk_count == self.fail_chunk:
             raise OptimizationError("服务暂时不可用")
+        if self.chunk_count == self.empty_chapter_chunk:
+            return ()
         start_ms = (self.chunk_count - 1) * 1000
         return (
             OptimizationChapter(
@@ -288,9 +292,41 @@ def test_empty_chapters_from_client_are_not_saved(
         lambda task_id, result: saved.append(result),
     )
 
-    with pytest.raises(OptimizationError, match="^最终优化稿结构无效$"):
+    with pytest.raises(OptimizationError, match="^第 1/1 块章节为空$"):
         TranscriptOptimizationService(repository, client).generate(task_id)
 
+    assert saved == []
+    assert repository.get_detail(task_id).optimized.summary == "旧总结"
+
+
+def test_empty_chapters_in_one_chunk_fail_before_merge_and_are_not_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, task_id = seeded_repository(
+        tmp_path,
+        segment_texts=("甲" * 12, "乙" * 12),
+    )
+    client = RecordingClient(empty_chapter_chunk=2)
+    saved: list[OptimizationResult] = []
+
+    monkeypatch.setattr(
+        repository,
+        "save_optimization",
+        lambda task_id, result: saved.append(result),
+    )
+
+    with pytest.raises(OptimizationError, match="^第 2/2 块章节为空$"):
+        TranscriptOptimizationService(
+            repository, client, max_chunk_chars=20
+        ).generate(task_id)
+
+    assert [section for section, _ in client.calls] == [
+        "summary",
+        "chapters",
+        "article",
+        "summary",
+        "chapters",
+    ]
     assert saved == []
     assert repository.get_detail(task_id).optimized.summary == "旧总结"
 

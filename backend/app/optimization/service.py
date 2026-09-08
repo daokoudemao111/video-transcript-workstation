@@ -52,6 +52,8 @@ class TranscriptOptimizationService:
             chapters = self._generate_section(
                 "章节", index, len(chunks), self._client.generate_chapters, prompt
             )
+            if not chapters:
+                raise OptimizationError(f"第 {index}/{len(chunks)} 块章节为空")
             article = self._generate_section(
                 "正文", index, len(chunks), self._client.generate_article, prompt
             )
