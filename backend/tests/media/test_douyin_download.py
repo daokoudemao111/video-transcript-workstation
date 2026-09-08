@@ -178,7 +178,7 @@ def test_douyin_recovers_with_fresh_snapshot_and_bounded_attempts(
         module.download_douyin(Runner(), Resolver(), tmp_path, video, ['yt-dlp'], None,
                               lambda: refreshed.append(True))
     if raises:
-        with pytest.raises(module.DouyinDownloadError, match='拒绝'):
+        with pytest.raises(module.DouyinDownloadError, match='更新访问会话'):
             run()
     else:
         run()
