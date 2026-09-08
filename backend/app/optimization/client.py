@@ -362,7 +362,7 @@ class OnlineOptimizationClient:
 
     @staticmethod
     def _parse_chapter_list(raw_chapters: object) -> tuple[OptimizationChapter, ...]:
-        if not isinstance(raw_chapters, list):
+        if not isinstance(raw_chapters, list) or not raw_chapters:
             raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
         chapters: list[OptimizationChapter] = []
         for item in raw_chapters:

@@ -549,6 +549,43 @@ def test_empty_summary_retries_only_summary_from_complete_original_asr() -> None
     assert original_asr in requests[1]["input"][1]["content"]
 
 
+def test_empty_chapters_retry_then_return_valid_chapters() -> None:
+    calls = 0
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        content = (
+            '{"chapters": []}'
+            if calls == 1
+            else json.dumps(
+                {"chapters": VALID_PAYLOAD["chapters"]}, ensure_ascii=False
+            )
+        )
+        return httpx.Response(200, json={"output_text": content}, request=request)
+
+    chapters = make_client(transport).generate_chapters("完整 ASR")
+
+    assert calls == 2
+    assert [chapter.title for chapter in chapters] == ["开场"]
+
+
+def test_persistent_empty_chapters_report_chapter_generation_failure() -> None:
+    calls = 0
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200, json={"output_text": '{"chapters": []}'}, request=request
+        )
+
+    with pytest.raises(OptimizationError, match="^章节生成："):
+        make_client(transport).generate_chapters("完整 ASR")
+
+    assert calls == 2
+
+
 def test_malformed_chapter_structure_reports_chapter_generation() -> None:
     malformed = json.dumps(
         {"chapters": [{"start_ms": 0, "end_ms": 1000, "title": "缺少说明"}]},

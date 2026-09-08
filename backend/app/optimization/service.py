@@ -82,6 +82,8 @@ class TranscriptOptimizationService:
                 article="\n\n".join(chunk_result.article for chunk_result in chunk_results),
             )
         try:
+            if not result.chapters:
+                raise ValueError("章节不能为空")
             validate_optimization(result)
         except (TypeError, ValueError):
             raise OptimizationError("最终优化稿结构无效") from None

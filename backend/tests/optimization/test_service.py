@@ -274,6 +274,27 @@ def test_invalid_three_part_result_preserves_old_result(tmp_path: Path) -> None:
     assert repository.get_detail(task_id).optimized.summary == "旧总结"
 
 
+def test_empty_chapters_from_client_are_not_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, task_id = seeded_repository(tmp_path, segment_texts=("短内容",))
+    client = RecordingClient()
+    saved: list[OptimizationResult] = []
+
+    monkeypatch.setattr(client, "generate_chapters", lambda prompt: ())
+    monkeypatch.setattr(
+        repository,
+        "save_optimization",
+        lambda task_id, result: saved.append(result),
+    )
+
+    with pytest.raises(OptimizationError, match="^最终优化稿结构无效$"):
+        TranscriptOptimizationService(repository, client).generate(task_id)
+
+    assert saved == []
+    assert repository.get_detail(task_id).optimized.summary == "旧总结"
+
+
 def test_missing_asr_is_rejected_without_calling_client(tmp_path: Path) -> None:
     repository, task_id = seeded_repository(tmp_path, with_asr=False)
     client = RecordingClient()
