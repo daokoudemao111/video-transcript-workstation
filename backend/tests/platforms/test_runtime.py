@@ -73,7 +73,8 @@ def test_snapshot_is_not_shared_across_threads(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('stderr,code', [
-    ('HTTP Error 403: Forbidden; Fresh cookies (not necessarily logged in) are needed', 'access_denied'),
+    ('HTTP Error 403: Forbidden; Fresh cookies (not necessarily logged in) are needed', 'session_refresh'),
+    ('HTTP Error 403: Forbidden', 'access_denied'),
     ('Fresh cookies are needed', 'session_refresh'),
     ('HTTP Error 403: CAPTCHA verification', 'verification_required'),
 ])

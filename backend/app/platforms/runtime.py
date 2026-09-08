@@ -142,10 +142,10 @@ def _classify_resolver_error(stderr: str) -> ResolverFailure:
         return ResolverFailure("rate_limited", "platform rate limited the request")
     if "404" in lowered or "unavailable" in lowered or "not found" in lowered:
         return ResolverFailure("not_found", "video was not found")
-    if any(value in lowered for value in ("403", "access denied")):
-        return ResolverFailure("access_denied", "platform denied access")
     if 'fresh cookies' in lowered or 'cookies are needed' in lowered:
         return ResolverFailure('session_refresh', 'platform session needs refresh')
+    if any(value in lowered for value in ("403", "access denied")):
+        return ResolverFailure("access_denied", "platform denied access")
     if any(value in lowered for value in ('timed out', 'timeout', 'connection reset', '502', '503')):
         return ResolverFailure('timeout', 'platform connection failed')
     return ResolverFailure("response", "platform metadata resolution failed")
