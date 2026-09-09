@@ -29,7 +29,7 @@
 - Consumes: `OnlineOptimizationClient.generate_summary`, `generate_chapters`, and `generate_article`.
 - Produces: `_generate_content(..., force_chat: bool = False) -> str`, with the existing public generation API unchanged.
 
-- [ ] **Step 1: Write failing tests for structural fallback**
+- [x] **Step 1: Write failing tests for structural fallback**
 
 Add tests whose mock transport returns two HTTP-200 Responses payloads with invalid JSON and then one valid Chat Completions payload. Assert the result succeeds, endpoints are exactly `responses`, `responses`, `chat/completions`, and every prompt still contains the complete original ASR. Add a second test where all three payloads are structurally invalid and assert a section-labelled safe `OptimizationError` after exactly three calls.
 
@@ -52,13 +52,13 @@ def test_section_uses_chat_after_two_structurally_invalid_responses() -> None:
     assert urls == ["/v1/responses", "/v1/responses", "/v1/chat/completions"]
 ```
 
-- [ ] **Step 2: Run the new client tests and verify RED**
+- [x] **Step 2: Run the new client tests and verify RED**
 
 Run: `backend\.venv\Scripts\python.exe -m pytest backend\tests\optimization\test_client.py -q`
 
 Expected: the fallback test fails because the current implementation stops after the second invalid Responses result.
 
-- [ ] **Step 3: Add explicit Responses state classification**
+- [x] **Step 3: Add explicit Responses state classification**
 
 In `_responses_content`, inspect the top-level `status` before extracting final text. Treat `failed`, `incomplete`, missing final output, malformed JSON, wrong keys, and blank/placeholder fields as `InvalidOptimizationResponse` with safe category text. Do not include provider payloads in the exception.
 
@@ -70,7 +70,7 @@ if status == "incomplete":
     raise InvalidOptimizationResponse("文稿优化输出未完成或被截断")
 ```
 
-- [ ] **Step 4: Implement the one-time Chat Completions structural fallback**
+- [x] **Step 4: Implement the one-time Chat Completions structural fallback**
 
 Add `force_chat` to `_generate_content`. Preserve immediate protocol fallback for Responses HTTP 400/404/405. In `_generate_section`, retain two Responses attempts, then call Chat Completions once only after both attempts raised `InvalidOptimizationResponse`; validate it through the same section parser. Provider/network errors still exit immediately with the section label.
 
@@ -86,13 +86,13 @@ except (InvalidOptimizationResponse, OptimizationError) as error:
     raise OptimizationError(f"{label}生成：{error}") from None
 ```
 
-- [ ] **Step 5: Run client tests and verify GREEN**
+- [x] **Step 5: Run client tests and verify GREEN**
 
 Run: `backend\.venv\Scripts\python.exe -m pytest backend\tests\optimization\test_client.py -q`
 
 Expected: all optimization client tests pass and the new tests observe at most three calls for one failed section.
 
-- [ ] **Step 6: Commit Task 1**
+- [x] **Step 6: Commit Task 1**
 
 ```powershell
 git add backend/app/optimization/client.py backend/tests/optimization/test_client.py
@@ -109,7 +109,7 @@ git commit -m "fix: recover invalid AI section responses"
 - Consumes: the desktop route `POST /api/desktop/llm/test-connection` and the same provider protocols used by optimization.
 - Produces: a successful response only when a tiny strict JSON object with a nonblank fixed field is returned.
 
-- [ ] **Step 1: Change connection tests to require valid JSON content**
+- [x] **Step 1: Change connection tests to require valid JSON content**
 
 Update the success fixture to return `{"output_text":"{\"result\":\"ok\"}"}` and assert the request contains a JSON schema. Add a test returning HTTP 200 with an empty or malformed final text and assert HTTP 502 with a safe content-validation message. Update protocol fallback fixtures to return valid Chat Completions JSON content.
 
@@ -121,13 +121,13 @@ return httpx.Response(
 )
 ```
 
-- [ ] **Step 2: Run the health tests and verify RED**
+- [x] **Step 2: Run the health tests and verify RED**
 
 Run: `backend\.venv\Scripts\python.exe -m pytest backend\tests\test_health.py -q`
 
 Expected: malformed HTTP-200 output is currently accepted or the expected schema is absent.
 
-- [ ] **Step 3: Implement minimal structured connection validation**
+- [x] **Step 3: Implement minimal structured connection validation**
 
 Send a tiny prompt with a strict schema requiring only `result`. Extract content using the same safe Responses/Chat shape rules, parse JSON, require exactly `{"result": <nonblank string>}`, and convert invalid content to HTTP 502. Keep secrets and provider bodies out of the response.
 
@@ -140,13 +140,13 @@ schema = {
 }
 ```
 
-- [ ] **Step 4: Run health tests and verify GREEN**
+- [x] **Step 4: Run health tests and verify GREEN**
 
 Run: `backend\.venv\Scripts\python.exe -m pytest backend\tests\test_health.py -q`
 
 Expected: all health and desktop connection tests pass.
 
-- [ ] **Step 5: Commit Task 2**
+- [x] **Step 5: Commit Task 2**
 
 ```powershell
 git add backend/app/main.py backend/tests/test_health.py
@@ -163,7 +163,7 @@ git commit -m "fix: validate LLM connection response content"
 - Consumes: `DouyinCollectionProvider.list_videos(collection_id, page, page_size)`.
 - Produces: the same `tuple[CollectionVideo, ...]`, with cover URLs refreshed when lazy-loaded DOM attributes become available.
 
-- [ ] **Step 1: Write a failing collector-script regression test**
+- [x] **Step 1: Write a failing collector-script regression test**
 
 Capture the JavaScript passed to `evaluate_all` and assert it no longer skips known links, reads `currentSrc` and lazy-load attributes, updates a prior card with a newly available nonblank cover, and bases stability on both card and covered-card counts.
 
@@ -174,13 +174,13 @@ assert "data-src" in script
 assert "coveredCount" in script
 ```
 
-- [ ] **Step 2: Run the collection tests and verify RED**
+- [x] **Step 2: Run the collection tests and verify RED**
 
 Run: `backend\.venv\Scripts\python.exe -m pytest backend\tests\platforms\test_collections.py -q`
 
 Expected: the script assertions fail against the current insert-once collector.
 
-- [ ] **Step 3: Implement bounded card refresh semantics**
+- [x] **Step 3: Implement bounded card refresh semantics**
 
 For every DOM pass, obtain the existing card by URL, derive the first nonblank cover from `currentSrc`, `src`, `data-src`, `data-original`, or the previous value, and call `cards.set` even for known URLs. Track a signature made from `cards.size` and `coveredCount`; stop once target cards all have covers, or after bounded stable/max rounds.
 
@@ -193,13 +193,13 @@ const coverUrl = image?.currentSrc || image?.src ||
 cards.set(href, { ...previous, href, cover_url: coverUrl });
 ```
 
-- [ ] **Step 4: Run collection tests and verify GREEN**
+- [x] **Step 4: Run collection tests and verify GREEN**
 
 Run: `backend\.venv\Scripts\python.exe -m pytest backend\tests\platforms\test_collections.py -q`
 
 Expected: all collection tests pass, including later-page slicing.
 
-- [ ] **Step 5: Commit Task 3**
+- [x] **Step 5: Commit Task 3**
 
 ```powershell
 git add backend/app/platforms/douyin.py backend/tests/platforms/test_collections.py
@@ -217,7 +217,7 @@ git commit -m "fix: refresh lazy Douyin collection covers"
 - Consumes: all changes from Tasks 1-3.
 - Produces: reproducible verification evidence and a local installer for user testing.
 
-- [ ] **Step 1: Run focused and full backend verification**
+- [x] **Step 1: Run focused and full backend verification**
 
 Run focused tests for the three modified areas, then the complete backend suite sequentially:
 
@@ -228,7 +228,7 @@ backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 
 Expected: all tests pass with no failures.
 
-- [ ] **Step 2: Run static and frontend verification**
+- [x] **Step 2: Run static and frontend verification**
 
 ```powershell
 backend\.venv\Scripts\python.exe -m ruff check backend
@@ -239,15 +239,15 @@ npm --prefix frontend run build
 
 Expected: every command exits 0.
 
-- [ ] **Step 3: Build and self-test the local installer**
+- [x] **Step 3: Build and self-test the local installer**
 
 Use the repository's documented desktop build command to produce the next local-fix installer, then run the packaged desktop self-test. Do not overwrite the published GitHub installer.
 
-- [ ] **Step 4: Record exact verification evidence**
+- [x] **Step 4: Record exact verification evidence**
 
 Write `verification.md` with commit IDs, commands, pass counts, installer absolute path, size, SHA-256, known environment-only warnings, and explicit confirmation that neither `main` nor GitHub was changed. Do not include secrets, ASR text, reasoning, or raw provider output.
 
-- [ ] **Step 5: Commit Task 4 documentation**
+- [x] **Step 5: Commit Task 4 documentation**
 
 ```powershell
 git add docs/technical-reference/2026-09-09-ai-response-fallback-and-douyin-cover-refresh
