@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -84,6 +85,31 @@ LLM_CONNECTION_SCHEMA: dict[str, object] = {
     "required": ["result"],
     "properties": {"result": {"type": "string", "minLength": 1}},
 }
+
+
+def _parse_llm_connection_result(content: str) -> str:
+    def reject_duplicate_keys(
+        pairs: list[tuple[str, object]],
+    ) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError
+            result[key] = value
+        return result
+
+    try:
+        payload = json.loads(content, object_pairs_hook=reject_duplicate_keys)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        raise InvalidOptimizationResponse("文稿优化服务返回了无效结果") from None
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"result"}
+        or not isinstance(payload["result"], str)
+        or not payload["result"].strip()
+    ):
+        raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+    return payload["result"]
 
 
 class TranscriptOptimizer(Protocol):
@@ -496,13 +522,7 @@ def create_app(
                     if used_chat_completions
                     else OnlineOptimizationClient._responses_content(response)
                 )
-                result = OnlineOptimizationClient._parse_json_object(content)
-                if (
-                    set(result) != {"result"}
-                    or not isinstance(result["result"], str)
-                    or not result["result"].strip()
-                ):
-                    raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+                _parse_llm_connection_result(content)
             except OptimizationError as error:
                 raise HTTPException(status_code=502, detail=str(error)) from None
             return {"ok": True, "text": f"测试连接成功，模型 {payload.model} 可用"}

@@ -248,6 +248,11 @@ def test_llm_connection_uses_minimal_real_inference_instead_of_model_list(tmp_pa
         ('{"wrong":"private-provider-output"}', "private-provider-output"),
         ('{"result":"   "}', ""),
         ('{"result":"ok","extra":"private-provider-output"}', "private-provider-output"),
+        ('```json\n{"result":"ok"}\n```', ""),
+        (
+            '{"result":"ok","result":"private-provider-output"}',
+            "private-provider-output",
+        ),
     ],
 )
 def test_llm_connection_rejects_invalid_success_content_without_echoing_provider_data(
