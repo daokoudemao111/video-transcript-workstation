@@ -167,7 +167,17 @@ class OnlineOptimizationClient:
             except OptimizationError as error:
                 raise OptimizationError(f"{label}生成：{error}") from None
         assert last_error is not None
-        raise OptimizationError(f"{label}生成：{last_error}")
+        try:
+            content = self._generate_content(
+                self._section_prompt(prompt, section, example, retry=True),
+                schema=schema,
+                schema_name=f"optimized_{section}",
+                system_prompt=SECTION_SYSTEM_PROMPT,
+                force_chat=True,
+            )
+            return parser(content)
+        except OptimizationError as error:
+            raise OptimizationError(f"{label}生成：{error}") from None
 
     @staticmethod
     def _section_prompt(prompt: str, section: str, example: str, *, retry: bool) -> str:
@@ -189,7 +199,22 @@ class OnlineOptimizationClient:
         schema: dict[str, Any] = OPTIMIZATION_SCHEMA,
         schema_name: str = "optimized_transcript",
         system_prompt: str = SYSTEM_PROMPT,
+        force_chat: bool = False,
     ) -> str:
+        if force_chat:
+            response = self._post(
+                f"{self._base_url}/chat/completions",
+                {
+                    "model": self._config.model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "response_format": {"type": "json_object"},
+                },
+            )
+            self._ensure_success(response)
+            return self._chat_content(response)
         response = self._post(
             f"{self._base_url}/responses",
             {
@@ -209,23 +234,15 @@ class OnlineOptimizationClient:
             },
         )
         if should_fallback(response.status_code):
-            response = self._post(
-                f"{self._base_url}/chat/completions",
-                {
-                    "model": self._config.model,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "response_format": {"type": "json_object"},
-                },
+            return self._generate_content(
+                prompt,
+                schema=schema,
+                schema_name=schema_name,
+                system_prompt=system_prompt,
+                force_chat=True,
             )
-            self._ensure_success(response)
-            content = self._chat_content(response)
-        else:
-            self._ensure_success(response)
-            content = self._responses_content(response)
-        return content
+        self._ensure_success(response)
+        return self._responses_content(response)
 
     def _post(self, endpoint: str, payload: dict[str, Any]) -> httpx.Response:
         try:
@@ -255,6 +272,11 @@ class OnlineOptimizationClient:
     @classmethod
     def _responses_content(cls, response: httpx.Response) -> str:
         payload = cls._response_json(response)
+        status = payload.get("status")
+        if status == "failed":
+            raise OptimizationError("文稿优化服务处理失败")
+        if status == "incomplete":
+            raise OptimizationError("文稿优化服务未完成请求")
         output_text = payload.get("output_text")
         if isinstance(output_text, str):
             return output_text

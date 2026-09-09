@@ -583,7 +583,7 @@ def test_persistent_empty_chapters_report_chapter_generation_failure() -> None:
     with pytest.raises(OptimizationError, match="^章节生成："):
         make_client(transport).generate_chapters("完整 ASR")
 
-    assert calls == 2
+    assert calls == 3
 
 
 def test_malformed_chapter_structure_reports_chapter_generation() -> None:
@@ -601,7 +601,7 @@ def test_malformed_chapter_structure_reports_chapter_generation() -> None:
     with pytest.raises(OptimizationError, match="^章节生成：") as caught:
         make_client(transport).generate_chapters("完整 ASR")
 
-    assert calls == 2
+    assert calls == 3
     assert malformed not in str(caught.value)
 
 
@@ -620,7 +620,7 @@ def test_placeholder_article_is_rejected() -> None:
     with pytest.raises(OptimizationError, match="^正文生成："):
         make_client(transport).generate_article("完整 ASR")
 
-    assert calls == 2
+    assert calls == 3
 
 
 def test_section_retry_keeps_original_asr_and_excludes_first_raw_response() -> None:
@@ -726,4 +726,97 @@ def test_numeric_string_chapter_timestamps_retry_then_report_chapter_generation(
     with pytest.raises(OptimizationError, match="^章节生成："):
         make_client(transport).generate_chapters("完整 ASR")
 
-    assert calls == 2
+    assert calls == 3
+
+
+def test_invalid_responses_sections_fall_back_to_chat_with_complete_original_asr() -> None:
+    endpoints: list[str] = []
+    prompts: list[str] = []
+    original_asr = "  [0-1000] 必须逐字保留的完整原始 ASR。\n[1000-2000] 第二段。  "
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        endpoint = request.url.path
+        payload = json.loads(request.content)
+        endpoints.append(endpoint)
+        prompts.append(
+            payload["input"][1]["content"]
+            if endpoint == "/v1/responses"
+            else payload["messages"][1]["content"]
+        )
+        if endpoint == "/v1/responses":
+            return httpx.Response(
+                200,
+                json={"output_text": '{"summary": ""}'},
+                request=request,
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"summary": "有效总结"}'}}]},
+            request=request,
+        )
+
+    assert make_client(transport).generate_summary(original_asr) == "有效总结"
+    assert endpoints == ["/v1/responses", "/v1/responses", "/v1/chat/completions"]
+    assert all(original_asr in prompt for prompt in prompts)
+
+
+def test_all_invalid_section_outputs_report_safe_labelled_error_after_chat_fallback() -> None:
+    calls = 0
+    raw_provider_output = "provider-only raw output must not be exposed"
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if request.url.path == "/v1/responses":
+            return httpx.Response(
+                200,
+                json={"output_text": '{"summary": ""}', "diagnostic": raw_provider_output},
+                request=request,
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"summary": ""}',
+                            "reasoning_content": raw_provider_output,
+                        }
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    with pytest.raises(OptimizationError, match="^摘要生成：") as caught:
+        make_client(transport).generate_summary("完整 ASR")
+
+    assert calls == 3
+    assert raw_provider_output not in str(caught.value)
+
+
+@pytest.mark.parametrize("response_status", ["failed", "incomplete"])
+def test_responses_terminal_status_is_classified_without_exposing_payload(
+    response_status: str,
+) -> None:
+    calls = 0
+    raw_provider_output = "provider-only raw status payload"
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "status": response_status,
+                "output_text": '{"summary": "错误接受的总结"}',
+                "error": {"message": raw_provider_output},
+            },
+            request=request,
+        )
+
+    with pytest.raises(OptimizationError, match="^摘要生成：") as caught:
+        make_client(transport).generate_summary("完整 ASR")
+
+    assert calls == 1
+    assert raw_provider_output not in str(caught.value)
