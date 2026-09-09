@@ -21,7 +21,11 @@ from app.core.config import Settings
 from app.db.session import create_sqlite_engine
 from app.db.types import Platform, TaskStatus
 from app.engine_config import EngineRuntimeConfig
-from app.optimization.client import OnlineOptimizationClient, OptimizationError
+from app.optimization.client import (
+    InvalidOptimizationResponse,
+    OnlineOptimizationClient,
+    OptimizationError,
+)
 from app.optimization.http_compat import provider_error_message, should_fallback
 from app.optimization.service import TranscriptOptimizationService
 from app.optimization.types import OptimizationResult
@@ -72,6 +76,14 @@ class LLMConnectionTestRequest(BaseModel):
     base_url: str
     model: str
     api_key: SecretStr
+
+
+LLM_CONNECTION_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["result"],
+    "properties": {"result": {"type": "string", "minLength": 1}},
+}
 
 
 class TranscriptOptimizer(Protocol):
@@ -435,27 +447,64 @@ def create_app(
         base_url = payload.base_url.rstrip("/")
         client = llm_test_client or httpx.Client()
         headers = {"Authorization": f"Bearer {payload.api_key.get_secret_value()}"}
+        used_chat_completions = False
         try:
             response = client.post(
                 f"{base_url}/responses",
                 headers=headers,
-                json={"model": payload.model, "input": "请只回复：好"},
+                json={
+                    "model": payload.model,
+                    "input": "请返回一个只包含 result 字段的 JSON 对象，result 必须是非空字符串。",
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": "connection_test",
+                            "strict": True,
+                            "schema": LLM_CONNECTION_SCHEMA,
+                        }
+                    },
+                },
                 timeout=30.0,
             )
             if should_fallback(response.status_code):
+                used_chat_completions = True
                 response = client.post(
                     f"{base_url}/chat/completions",
                     headers=headers,
                     json={
                         "model": payload.model,
-                        "messages": [{"role": "user", "content": "请只回复：好"}],
-                        "max_tokens": 8,
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": (
+                                    "请返回一个只包含 result 字段的 JSON 对象，"
+                                    "result 必须是非空字符串。"
+                                ),
+                            }
+                        ],
+                        "response_format": {"type": "json_object"},
+                        "max_tokens": 32,
                     },
                     timeout=30.0,
                 )
         except httpx.HTTPError:
             raise HTTPException(status_code=502, detail="无法连接文稿优化服务") from None
         if response.is_success:
+            try:
+                content = (
+                    OnlineOptimizationClient._chat_content(response)
+                    if used_chat_completions
+                    else OnlineOptimizationClient._responses_content(response)
+                )
+                result = OnlineOptimizationClient._parse_json_object(content)
+                if (
+                    set(result) != {"result"}
+                    or not isinstance(result["result"], str)
+                    or not result["result"].strip()
+                ):
+                    raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+            except OptimizationError as error:
+                raise HTTPException(status_code=502, detail=str(error)) from None
             return {"ok": True, "text": f"测试连接成功，模型 {payload.model} 可用"}
         raise HTTPException(
             status_code=502,
