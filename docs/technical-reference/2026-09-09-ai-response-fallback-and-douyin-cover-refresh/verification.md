@@ -2,7 +2,8 @@
 
 验证日期：2026-09-09  
 分支：`codex/deepseek-api-compatibility`  
-验证提交：`38edb8cb5fa11970d410903d45e2368930774f0e`
+实现提交范围：`bec52e05c392e1aa678dffeece08fa116e516979..38edb8cb5fa11970d410903d45e2368930774f0e`  
+验证记录提交：`7d58e97`
 
 ## 实现结果
 
