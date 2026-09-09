@@ -55,28 +55,36 @@ class DouyinCollectionProvider:
             if callable(wait_for_timeout):
                 wait_for_timeout(3000)
             target_count = page * page_size
+            target_start = (page - 1) * page_size
             max_rounds = max(12, page * 6)
             return page_object.locator("a[href*='/video/']").evaluate_all(
                 f"""
             async () => {{
               const cards = new Map();
               let unchangedRounds = 0;
-              let previousSize = 0;
+              let previousCardCount = 0;
+              let previousCoveredCount = 0;
               for (let round = 0; round < {max_rounds}; round += 1) {{
                 for (const element of document.querySelectorAll("a[href*='/video/']")) {{
                   const href = element.href || '';
-                  if (!href || cards.has(href)) continue;
+                  if (!href) continue;
+                  const existing = cards.get(href) || {{}};
+                  const image = element.querySelector('img');
+                  const coverUrl = image?.currentSrc || image?.src || image?.getAttribute('data-src') || image?.getAttribute('data-original') || '';
                   cards.set(href, {{
                     href,
-                    title: element.innerText || element.getAttribute('aria-label') || '',
-                    author: element.getAttribute('data-author') || '',
-                    cover_url: element.querySelector('img')?.src || ''
+                    title: element.innerText || element.getAttribute('aria-label') || existing.title || '',
+                    author: element.getAttribute('data-author') || existing.author || '',
+                    cover_url: coverUrl || existing.cover_url || ''
                   }});
                 }}
-                if (cards.size >= {target_count}) break;
-                unchangedRounds = cards.size === previousSize ? unchangedRounds + 1 : 0;
+                const coveredCount = [...cards.values()].filter((card) => Boolean(card.cover_url)).length;
+                const targetCards = [...cards.values()].slice({target_start}, {target_count});
+                if (cards.size >= {target_count} && targetCards.every((card) => Boolean(card.cover_url))) break;
+                unchangedRounds = cards.size === previousCardCount && coveredCount === previousCoveredCount ? unchangedRounds + 1 : 0;
                 if (unchangedRounds >= 3) break;
-                previousSize = cards.size;
+                previousCardCount = cards.size;
+                previousCoveredCount = coveredCount;
                 window.scrollTo(0, document.documentElement.scrollHeight);
                 await new Promise((resolve) => setTimeout(resolve, 800));
               }}

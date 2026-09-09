@@ -114,6 +114,41 @@ def test_douyin_collection_provider_reads_visible_video_cards() -> None:
     assert "showTab=favorite_collection" in DouyinCollectionProvider.COLLECTION_URL
 
 
+def test_douyin_collection_provider_refreshes_lazy_loaded_covers() -> None:
+    scripts: list[str] = []
+
+    class Locator:
+        def evaluate_all(self, script: str) -> list[dict[str, str]]:
+            scripts.append(script)
+            return []
+
+    class Page:
+        def goto(self, _url: str, *, wait_until: str) -> None:
+            assert wait_until == "domcontentloaded"
+
+        def wait_for_timeout(self, milliseconds: int) -> None:
+            assert milliseconds == 3000
+
+        def locator(self, _selector: str) -> Locator:
+            return Locator()
+
+    DouyinCollectionProvider(lambda: Page()).list_videos("default", page=2, page_size=10)
+
+    assert len(scripts) == 1
+    script = scripts[0]
+    assert "cards.has(href)) continue" not in script
+    assert "const existing = cards.get(href) || {};" in script
+    assert "image?.currentSrc" in script
+    assert "image?.src" in script
+    assert "image?.getAttribute('data-src')" in script
+    assert "image?.getAttribute('data-original')" in script
+    assert "cover_url: coverUrl || existing.cover_url || ''" in script
+    assert "const coveredCount" in script
+    assert "cards.size === previousCardCount" in script
+    assert "coveredCount === previousCoveredCount" in script
+    assert "targetCards.every((card) => Boolean(card.cover_url))" in script
+
+
 def test_douyin_collection_provider_scrolls_and_slices_later_pages() -> None:
     cards = [
         {
