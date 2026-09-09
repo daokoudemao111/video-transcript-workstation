@@ -1,7 +1,9 @@
 # AI 分段生成与抖音 Fake-IP 兼容验证记录
 
-验证日期：2026-09-09  
-分支：`codex/deepseek-api-compatibility`  
+验证日期：2026-09-09
+
+分支：`codex/deepseek-api-compatibility`
+
 实现范围：`f26c26f..635921d`
 
 ## 实现结果
