@@ -39,7 +39,7 @@
 - Consumes: `temporary_download_info(..., trusted_fake_ip_domains: Sequence[str])` 及现有精确根域名/子域名判断。
 - Produces: `_DOUYIN_MEDIA_TRUSTED_FAKE_IP_DOMAINS == ('douyinvod.com', '365yg.com', 'amemv.com')`，仅供 `download_douyin()` 创建媒体信息快照时使用。
 
-- [ ] **Step 1: 写新增 CDN 的失败测试**
+- [x] **Step 1: 写新增 CDN 的失败测试**
 
 在 `backend/tests/media/test_douyin_download.py` 增加参数化测试，使用现有 `_resolve_with_addresses(['198.18.0.195'])`：
 
@@ -76,7 +76,7 @@ def test_douyin_download_trusts_known_cdn_fake_ip_hosts(
 
 把现有拒绝测试扩充为 `evil-365yg.com`、`365yg.com.evil.test`、`evil-amemv.com`、`amemv.com.evil.test`，并继续覆盖 `127.0.0.1`、`10.0.0.5` 和 `192.168.1.5`。
 
-- [ ] **Step 2: 运行测试确认 RED**
+- [x] **Step 2: 运行测试确认 RED**
 
 Run:
 
@@ -86,7 +86,7 @@ Run:
 
 Expected: `365yg.com` 与 `amemv.com` 用例因 `UnsafeRedirectError` 失败；恶意域名和真实私网用例仍通过。
 
-- [ ] **Step 3: 写最小实现**
+- [x] **Step 3: 写最小实现**
 
 在 `backend/app/media/douyin_download.py` 仅修改常量：
 
@@ -100,7 +100,7 @@ _DOUYIN_MEDIA_TRUSTED_FAKE_IP_DOMAINS = (
 
 不修改 `resolve_public_url` 的全局规则，也不增加 IP 网段级白名单。
 
-- [ ] **Step 4: 运行相关测试确认 GREEN**
+- [x] **Step 4: 运行相关测试确认 GREEN**
 
 Run:
 
@@ -111,7 +111,7 @@ Run:
 
 Expected: 两条命令退出码均为 0，全部用例通过，Ruff 输出 `All checks passed!`。
 
-- [ ] **Step 5: 提交 Task 1**
+- [x] **Step 5: 提交 Task 1**
 
 ```powershell
 git add -- backend/app/media/douyin_download.py backend/tests/media/test_douyin_download.py
@@ -128,9 +128,9 @@ git commit -m "fix: trust current Douyin media CDN hosts"
 
 **Interfaces:**
 - Consumes: `DouyinCollectionProvider.list_videos(collection_id, page, page_size)` 和 Playwright `locator.evaluate_all()`。
-- Produces: 接口返回类型不变；注入脚本必须先 `window.scrollTo(0, 0)`，使用 `stableRounds >= 8` 与 `max(30, page * 10)` 的硬上限，并在目标页条目均有封面时提前成功。
+- Produces: 接口返回类型不变；注入脚本必须先 `window.scrollTo(0, 0)`，使用 `stableRounds >= 8` 与 `min(max(30, page * 10), 60)` 的硬上限，并在目标页条目均有封面时提前成功。
 
-- [ ] **Step 1: 写延迟加载和滚动复位的失败行为测试**
+- [x] **Step 1: 写延迟加载和滚动复位的失败行为测试**
 
 在 `backend/tests/platforms/test_collections.py` 添加 Node 夹具测试。模拟页面初始 `scrollY = 900`，前 4 轮保持 30 个条目，第 5 轮起增加到 40 个且最后 10 个封面延迟出现。夹具需要记录 `scrollCalls`，并断言：
 
@@ -160,7 +160,7 @@ global.document = {
 
 再增加真正到底测试：固定少于目标页的条目和固定 `scrollHeight`，断言脚本在 8 个稳定轮次后结束，且轮次明显小于硬上限；这样同时验证不会永久等待。
 
-- [ ] **Step 2: 运行测试确认 RED**
+- [x] **Step 2: 运行测试确认 RED**
 
 Run:
 
@@ -170,14 +170,14 @@ Run:
 
 Expected: 现有脚本未先滚动到顶部，并在第 3 个稳定轮次提前退出，因此至少一个新增测试失败。
 
-- [ ] **Step 3: 实现滚动复位、完整签名和有界停止条件**
+- [x] **Step 3: 实现滚动复位、完整签名和有界停止条件**
 
 在 `backend/app/platforms/douyin.py` 的 `read_cards()` 中设置：
 
 ```python
 target_count = page * page_size
 target_start = (page - 1) * page_size
-max_rounds = max(30, page * 10)
+max_rounds = min(max(30, page * 10), 60)
 stable_round_limit = 8
 ```
 
@@ -215,7 +215,7 @@ for (let round = 0; round < MAX_ROUNDS; round += 1) {
 
 把 `MAX_ROUNDS`、`TARGET_START`、`TARGET_COUNT` 和 `STABLE_ROUND_LIMIT` 替换为 Python f-string 注入的整数。测试夹具补充 `window.innerHeight`，避免 `atBottom` 依赖未定义值。不得根据只有条目数/封面数的 3 轮静止直接退出。
 
-- [ ] **Step 4: 运行收藏夹测试确认 GREEN**
+- [x] **Step 4: 运行收藏夹测试确认 GREEN**
 
 Run:
 
@@ -226,7 +226,7 @@ Run:
 
 Expected: 全部收藏夹测试通过，Ruff 输出 `All checks passed!`。
 
-- [ ] **Step 5: 提交 Task 2**
+- [x] **Step 5: 提交 Task 2**
 
 ```powershell
 git add -- backend/app/platforms/douyin.py backend/tests/platforms/test_collections.py
@@ -245,7 +245,7 @@ git commit -m "fix: wait for Douyin deep collection pages"
 - Consumes: Task 1 与 Task 2 的已提交实现，以及现有项目测试/打包脚本。
 - Produces: 可由用户独立安装测试的 `localfix9`，以及不含秘密的可复核验证记录。
 
-- [ ] **Step 1: 运行聚焦和全量后端检查**
+- [x] **Step 1: 运行聚焦和全量后端检查**
 
 ```powershell
 & '.\.venv\Scripts\python.exe' -m pytest backend\tests\media\test_douyin_download.py backend\tests\platforms\test_collections.py -q
@@ -255,7 +255,7 @@ git commit -m "fix: wait for Douyin deep collection pages"
 
 Expected: 三条命令退出码均为 0；记录实际测试数量和耗时，不预填通过数量。
 
-- [ ] **Step 2: 运行前端与桌面回归**
+- [x] **Step 2: 运行前端与桌面回归**
 
 ```powershell
 & npm.cmd --prefix frontend test -- --run
@@ -266,7 +266,7 @@ Expected: 三条命令退出码均为 0；记录实际测试数量和耗时，�
 
 Expected: 四条命令退出码均为 0；前端 Vitest/build 与桌面 Vitest/TypeScript 检查全部成功。
 
-- [ ] **Step 3: 构建后端和桌面安装包**
+- [x] **Step 3: 构建后端和桌面安装包**
 
 先运行仓库构建脚本和桌面包自检：
 
@@ -294,7 +294,7 @@ Expected artifact:
 E:\company\xiangmu\bilibili，抖音视频抓取\.runtime\build\release\视频文字稿工作台-0.1.0-localfix9-x64.exe
 ```
 
-- [ ] **Step 4: 执行包自检并计算哈希**
+- [x] **Step 4: 执行包自检并计算哈希**
 
 复用现有安装包自检脚本/流程，确认安装包内后端能启动、健康检查成功，且打包后的后端包含本轮提交。计算：
 

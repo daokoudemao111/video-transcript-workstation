@@ -379,6 +379,68 @@ collect().then((cards) => process.stdout.write(JSON.stringify({{cards, bottomScr
     assert len(videos) == 0
 
 
+def test_douyin_collection_provider_caps_changing_deep_page_rounds() -> None:
+    node = shutil.which("node")
+    assert node is not None
+
+    class Locator:
+        def evaluate_all(self, script: str) -> list[dict[str, str]]:
+            harness = f"""
+let bottomScrolls = 0;
+const element = {{
+  href: 'https://www.douyin.com/video/7380000000000000000',
+  innerText: '收藏视频',
+  getAttribute: (name) => name === 'data-author' ? '作者' : null,
+  querySelector: (selector) => selector === 'img' ? ({{
+    currentSrc: 'https://p.example/cover.jpg',
+    src: '',
+    getAttribute: () => null,
+  }}) : null,
+}};
+global.document = {{
+  documentElement: {{get scrollHeight() {{ return 1000 + bottomScrolls; }}}},
+  querySelectorAll: () => [element],
+}};
+global.window = {{
+  scrollY: 500,
+  innerHeight: 500,
+  scrollTo: (_x, y) => {{
+    global.window.scrollY = y;
+    if (y > 0) bottomScrolls += 1;
+  }},
+}};
+global.setTimeout = (resolve) => resolve();
+const collect = {script};
+collect().then((cards) => process.stdout.write(JSON.stringify({{cards, bottomScrolls}})));
+"""
+            completed = subprocess.run(
+                [node, "-e", harness],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            result = json.loads(completed.stdout)
+            assert result["bottomScrolls"] == 60
+            return result["cards"]
+
+    class Page:
+        def goto(self, _url: str, *, wait_until: str) -> None:
+            assert wait_until == "domcontentloaded"
+
+        def wait_for_timeout(self, milliseconds: int) -> None:
+            assert milliseconds == 3000
+
+        def locator(self, _selector: str) -> Locator:
+            return Locator()
+
+    videos = DouyinCollectionProvider(lambda: Page()).list_videos(
+        "default", page=100, page_size=10
+    )
+
+    assert len(videos) == 0
+
+
 def test_douyin_collection_provider_scrolls_and_slices_later_pages() -> None:
     cards = [
         {

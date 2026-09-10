@@ -56,7 +56,7 @@ class DouyinCollectionProvider:
                 wait_for_timeout(3000)
             target_count = page * page_size
             target_start = (page - 1) * page_size
-            max_rounds = max(30, page * 10)
+            max_rounds = min(max(30, page * 10), 60)
             stable_round_limit = 8
             return page_object.locator("a[href*='/video/']").evaluate_all(
                 f"""
