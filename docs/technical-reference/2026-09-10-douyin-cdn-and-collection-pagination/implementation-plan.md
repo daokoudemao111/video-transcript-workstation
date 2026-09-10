@@ -314,6 +314,6 @@ git add -- docs/technical-reference/2026-09-10-douyin-cdn-and-collection-paginat
 git commit -m "docs: verify Douyin CDN and collection fixes"
 ```
 
-- [ ] **Step 6: 交付用户测试，不合并 main**
+- [x] **Step 6: 交付用户测试，不合并 main**
 
 向用户提供 `localfix9` 绝对路径和 SHA256，并要求验证原失败视频能越过 10%、完成转录，以及收藏夹第四页后封面。只有用户明确确认通过后，才进入分支收尾和合并决策。
