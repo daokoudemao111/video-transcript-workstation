@@ -67,9 +67,48 @@ def test_info_allows_douyin_cdn_fake_ip_only_when_explicitly_trusted(
 
 
 @pytest.mark.parametrize(
+    'host',
+    [
+        'v26-web.douyinvod.com',
+        'v26-default.365yg.com',
+        'api-play-hl.amemv.com',
+        'api-hl.amemv.com',
+    ],
+)
+def test_douyin_download_trusts_known_cdn_fake_ip_hosts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str,
+) -> None:
+    from app.media import douyin_download as module
+    from app.platforms import download_info
+
+    monkeypatch.setattr(
+        download_info,
+        'resolve_public_url',
+        _resolve_with_addresses(['198.18.0.195']),
+    )
+    payload = {
+        'id': '12345678',
+        'formats': [{'url': f'https://{host}/media.mp4'}],
+    }
+
+    with download_info.temporary_download_info(
+        tmp_path,
+        payload,
+        '12345678',
+        trusted_fake_ip_domains=module._DOUYIN_MEDIA_TRUSTED_FAKE_IP_DOMAINS,
+    ) as path:
+        assert json.loads(path.read_text())['formats'][0]['url'] == payload['formats'][0]['url']
+
+
+@pytest.mark.parametrize(
     ('host', 'address'),
     [
         ('evil-douyinvod.com', '198.18.0.195'),
+        ('douyinvod.com.evil.test', '198.18.0.195'),
+        ('evil-365yg.com', '198.18.0.195'),
+        ('365yg.com.evil.test', '198.18.0.195'),
+        ('evil-amemv.com', '198.18.0.195'),
+        ('amemv.com.evil.test', '198.18.0.195'),
         ('unknown.example', '198.18.0.195'),
         ('v26-web.douyinvod.com', '127.0.0.1'),
         ('v26-web.douyinvod.com', '10.0.0.5'),
@@ -79,6 +118,7 @@ def test_info_allows_douyin_cdn_fake_ip_only_when_explicitly_trusted(
 def test_info_douyin_trust_never_allows_untrusted_hosts_or_private_ranges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str, address: str,
 ):
+    from app.media import douyin_download as module
     from app.platforms import download_info
     from app.platforms.errors import UnsafeRedirectError
 
@@ -86,7 +126,10 @@ def test_info_douyin_trust_never_allows_untrusted_hosts_or_private_ranges(
     payload = {'id': '12345678', 'formats': [{'url': f'https://{host}/media.mp4'}]}
 
     with pytest.raises(UnsafeRedirectError), download_info.temporary_download_info(
-        tmp_path, payload, '12345678', trusted_fake_ip_domains=('douyinvod.com',),
+        tmp_path,
+        payload,
+        '12345678',
+        trusted_fake_ip_domains=module._DOUYIN_MEDIA_TRUSTED_FAKE_IP_DOMAINS,
     ):
         pass
 

@@ -34,7 +34,11 @@ _MESSAGES = {
     'timeout': '下载连接超时，自动恢复未成功，请检查网络后重试',
     'response': '抖音下载返回异常，请查看本地脱敏诊断记录',
 }
-_DOUYIN_MEDIA_TRUSTED_FAKE_IP_DOMAINS = ('douyinvod.com',)
+_DOUYIN_MEDIA_TRUSTED_FAKE_IP_DOMAINS = (
+    'douyinvod.com',
+    '365yg.com',
+    'amemv.com',
+)
 
 
 def _record(root: Path, video_id: str, attempt: int, stage: str, code: str) -> None:
