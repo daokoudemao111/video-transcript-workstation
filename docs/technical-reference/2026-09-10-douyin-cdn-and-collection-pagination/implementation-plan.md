@@ -305,7 +305,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath 'E:\company\xiangmu\bilibili，抖�
 
 Expected: 文件存在、大小大于 0、SHA256 为 64 位十六进制值，自检退出码为 0。
 
-- [ ] **Step 5: 写验证记录并提交**
+- [x] **Step 5: 写验证记录并提交**
 
 `verification.md` 必须记录：分支/提交范围、每条测试命令和实际结果、安装包绝对路径/大小/SHA256、未发送或记录登录秘密、用户人工验收四项、未合并 `main`、未推送 GitHub。
 
