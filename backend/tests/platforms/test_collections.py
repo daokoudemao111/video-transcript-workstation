@@ -200,7 +200,15 @@ global.document = {{
   documentElement: {{scrollHeight: 100}},
   querySelectorAll: () => rounds[Math.min(round, rounds.length - 1)].map(makeElement),
 }};
-global.window = {{scrollTo: () => {{ scrolls += 1; round += 1; }}}};
+global.window = {{
+  scrollY: 0,
+  innerHeight: 50,
+  scrollTo: (_x, y) => {{
+    scrolls += 1;
+    global.window.scrollY = y;
+    if (y > 0) round += 1;
+  }},
+}};
 global.setTimeout = (resolve) => resolve();
 const collect = {script};
 collect().then((cards) => process.stdout.write(JSON.stringify({{cards, scrolls}})));
@@ -213,7 +221,7 @@ collect().then((cards) => process.stdout.write(JSON.stringify({{cards, scrolls}}
                 encoding="utf-8",
             )
             result = json.loads(completed.stdout)
-            assert result["scrolls"] == 2
+            assert result["scrolls"] == 3
             assert len(result["cards"]) == 2
             return result["cards"]
 
@@ -235,6 +243,140 @@ collect().then((cards) => process.stdout.write(JSON.stringify({{cards, scrolls}}
         ("首轮标题", "首轮作者", "https://p.example/lazy-original.jpg"),
         ("第二个标题", "第二个作者", "https://p.example/second.jpg"),
     ]
+
+
+def test_douyin_collection_provider_waits_for_delayed_deep_page() -> None:
+    node = shutil.which("node")
+    assert node is not None
+
+    class Locator:
+        def evaluate_all(self, script: str) -> list[dict[str, str]]:
+            harness = f"""
+let round = 0;
+const scrollCalls = [];
+const card = (index, covered) => ({{
+  href: `https://www.douyin.com/video/${{7380000000000000000n + BigInt(index)}}`,
+  innerText: `收藏视频 ${{index}}`,
+  getAttribute: (name) => name === 'data-author' ? '作者' : null,
+  querySelector: (selector) => selector === 'img' ? ({{
+    currentSrc: covered ? `https://p.example/${{index}}.jpg` : '',
+    src: '',
+    getAttribute: () => null,
+  }}) : null,
+}});
+const currentRoundCards = () => {{
+  const count = round >= 4 ? 40 : 30;
+  return Array.from({{length: count}}, (_, index) => card(index, index < 30 || round >= 6));
+}};
+global.document = {{
+  documentElement: {{get scrollHeight() {{ return round >= 4 ? 1400 : 1000; }}}},
+  querySelectorAll: () => currentRoundCards(),
+}};
+global.window = {{
+  scrollY: 900,
+  innerHeight: 600,
+  scrollTo: (x, y) => {{
+    scrollCalls.push([x, y]);
+    global.window.scrollY = y;
+    if (y > 0) round += 1;
+  }},
+}};
+global.setTimeout = (resolve) => resolve();
+const collect = {script};
+collect().then((cards) => process.stdout.write(JSON.stringify({{cards, scrollCalls, round}})));
+"""
+            completed = subprocess.run(
+                [node, "-e", harness],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            result = json.loads(completed.stdout)
+            assert result["scrollCalls"][0] == [0, 0]
+            assert result["round"] >= 6
+            assert len(result["cards"]) == 40
+            assert all(card["cover_url"] for card in result["cards"][30:40])
+            return result["cards"]
+
+    class Page:
+        def goto(self, _url: str, *, wait_until: str) -> None:
+            assert wait_until == "domcontentloaded"
+
+        def wait_for_timeout(self, milliseconds: int) -> None:
+            assert milliseconds == 3000
+
+        def locator(self, _selector: str) -> Locator:
+            return Locator()
+
+    videos = DouyinCollectionProvider(lambda: Page()).list_videos(
+        "default", page=4, page_size=10
+    )
+
+    assert len(videos) == 10
+    assert all(video.cover_url for video in videos)
+
+
+def test_douyin_collection_provider_has_bounded_stable_end() -> None:
+    node = shutil.which("node")
+    assert node is not None
+
+    class Locator:
+        def evaluate_all(self, script: str) -> list[dict[str, str]]:
+            harness = f"""
+let bottomScrolls = 0;
+const makeElement = (index) => ({{
+  href: `https://www.douyin.com/video/${{7380000000000000000n + BigInt(index)}}`,
+  innerText: `收藏视频 ${{index}}`,
+  getAttribute: (name) => name === 'data-author' ? '作者' : null,
+  querySelector: (selector) => selector === 'img' ? ({{
+    currentSrc: `https://p.example/${{index}}.jpg`,
+    src: '',
+    getAttribute: () => null,
+  }}) : null,
+}});
+global.document = {{
+  documentElement: {{scrollHeight: 1000}},
+  querySelectorAll: () => Array.from({{length: 5}}, (_, index) => makeElement(index)),
+}};
+global.window = {{
+  scrollY: 500,
+  innerHeight: 500,
+  scrollTo: (_x, y) => {{
+    global.window.scrollY = y;
+    if (y > 0) bottomScrolls += 1;
+  }},
+}};
+global.setTimeout = (resolve) => resolve();
+const collect = {script};
+collect().then((cards) => process.stdout.write(JSON.stringify({{cards, bottomScrolls}})));
+"""
+            completed = subprocess.run(
+                [node, "-e", harness],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            result = json.loads(completed.stdout)
+            assert 8 <= result["bottomScrolls"] < 30
+            return result["cards"]
+
+    class Page:
+        def goto(self, _url: str, *, wait_until: str) -> None:
+            assert wait_until == "domcontentloaded"
+
+        def wait_for_timeout(self, milliseconds: int) -> None:
+            assert milliseconds == 3000
+
+        def locator(self, _selector: str) -> Locator:
+            return Locator()
+
+    videos = DouyinCollectionProvider(lambda: Page()).list_videos(
+        "default", page=4, page_size=10
+    )
+
+    assert len(videos) == 0
 
 
 def test_douyin_collection_provider_scrolls_and_slices_later_pages() -> None:

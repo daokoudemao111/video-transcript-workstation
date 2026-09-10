@@ -56,17 +56,20 @@ class DouyinCollectionProvider:
                 wait_for_timeout(3000)
             target_count = page * page_size
             target_start = (page - 1) * page_size
-            max_rounds = max(12, page * 6)
+            max_rounds = max(30, page * 10)
+            stable_round_limit = 8
             return page_object.locator("a[href*='/video/']").evaluate_all(
                 f"""
             async () => {{
               const cards = new Map();
               const meaningful = (value) => typeof value === 'string' ? value.trim() : '';
-              let unchangedRounds = 0;
-              let previousCardCount = 0;
-              let previousCoveredCount = 0;
+              window.scrollTo(0, 0);
+              await new Promise((resolve) => setTimeout(resolve, 200));
+              let stableRounds = 0;
+              let previousSignature = '';
               for (let round = 0; round < {max_rounds}; round += 1) {{
-                for (const element of document.querySelectorAll("a[href*='/video/']")) {{
+                const elements = [...document.querySelectorAll("a[href*='/video/']")];
+                for (const element of elements) {{
                   const href = meaningful(element.href);
                   if (!href) continue;
                   const existing = cards.get(href) || {{}};
@@ -81,12 +84,24 @@ class DouyinCollectionProvider:
                 }}
                 const coveredCount = [...cards.values()].filter((card) => Boolean(card.cover_url)).length;
                 const targetCards = [...cards.values()].slice({target_start}, {target_count});
-                if (cards.size >= {target_count} && targetCards.every((card) => Boolean(card.cover_url))) break;
-                unchangedRounds = cards.size === previousCardCount && coveredCount === previousCoveredCount ? unchangedRounds + 1 : 0;
-                if (unchangedRounds >= 3) break;
-                previousCardCount = cards.size;
-                previousCoveredCount = coveredCount;
-                window.scrollTo(0, document.documentElement.scrollHeight);
+                if (cards.size >= {target_count} &&
+                    targetCards.length === {target_count - target_start} &&
+                    targetCards.every((card) => Boolean(card.cover_url))) break;
+                const scrollHeight = document.documentElement.scrollHeight;
+                const lastHref = meaningful(elements.at(-1)?.href);
+                const atBottom = window.scrollY + window.innerHeight >= scrollHeight - 2;
+                const signature = JSON.stringify([
+                  cards.size,
+                  coveredCount,
+                  scrollHeight,
+                  window.scrollY,
+                  lastHref,
+                  atBottom,
+                ]);
+                stableRounds = signature === previousSignature ? stableRounds + 1 : 0;
+                if (stableRounds >= {stable_round_limit} && atBottom) break;
+                previousSignature = signature;
+                window.scrollTo(0, scrollHeight);
                 await new Promise((resolve) => setTimeout(resolve, 800));
               }}
               return [...cards.values()];
