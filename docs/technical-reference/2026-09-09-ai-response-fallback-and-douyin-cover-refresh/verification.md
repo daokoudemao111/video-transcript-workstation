@@ -2,7 +2,7 @@
 
 验证日期：2026-09-09  
 分支：`codex/deepseek-api-compatibility`  
-实现提交范围：`d2c28d1..e4df3c27f103ff276a0e82b0e6c2b8756b771e9e`（包含 Task 1 至最终审查修复）  
+实现提交范围：`d2c28d1..e4df3c27f103ff276a0e82b0e6c2b8756b771e9e`（包含 Task 1 至最终审查修复）
 验证记录提交：`06e69e8` 之后更新
 
 ## 实现结果
