@@ -276,7 +276,7 @@ class OnlineOptimizationClient:
         if status == "failed":
             raise OptimizationError("文稿优化服务处理失败")
         if status == "incomplete":
-            raise OptimizationError("文稿优化服务未完成请求")
+            raise InvalidOptimizationResponse("文稿优化服务未完成请求")
         output_text = payload.get("output_text")
         if isinstance(output_text, str):
             return output_text

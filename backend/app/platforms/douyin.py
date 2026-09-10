@@ -61,20 +61,21 @@ class DouyinCollectionProvider:
                 f"""
             async () => {{
               const cards = new Map();
+              const meaningful = (value) => typeof value === 'string' ? value.trim() : '';
               let unchangedRounds = 0;
               let previousCardCount = 0;
               let previousCoveredCount = 0;
               for (let round = 0; round < {max_rounds}; round += 1) {{
                 for (const element of document.querySelectorAll("a[href*='/video/']")) {{
-                  const href = element.href || '';
+                  const href = meaningful(element.href);
                   if (!href) continue;
                   const existing = cards.get(href) || {{}};
                   const image = element.querySelector('img');
-                  const coverUrl = image?.currentSrc || image?.src || image?.getAttribute('data-src') || image?.getAttribute('data-original') || '';
+                  const coverUrl = meaningful(image?.currentSrc) || meaningful(image?.src) || meaningful(image?.getAttribute('data-src')) || meaningful(image?.getAttribute('data-original'));
                   cards.set(href, {{
                     href,
-                    title: element.innerText || element.getAttribute('aria-label') || existing.title || '',
-                    author: element.getAttribute('data-author') || existing.author || '',
+                    title: meaningful(element.innerText) || meaningful(element.getAttribute('aria-label')) || existing.title || '',
+                    author: meaningful(element.getAttribute('data-author')) || existing.author || '',
                     cover_url: coverUrl || existing.cover_url || ''
                   }});
                 }}

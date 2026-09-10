@@ -795,10 +795,45 @@ def test_all_invalid_section_outputs_report_safe_labelled_error_after_chat_fallb
     assert raw_provider_output not in str(caught.value)
 
 
-@pytest.mark.parametrize("response_status", ["failed", "incomplete"])
-def test_responses_terminal_status_is_classified_without_exposing_payload(
-    response_status: str,
-) -> None:
+def test_incomplete_responses_retry_then_fall_back_for_only_the_current_section() -> None:
+    endpoints: list[str] = []
+    prompts: list[str] = []
+    original_asr = "[0-1000] 必须完整保留的 ASR。\n[1000-2000] 后续原文。"
+    raw_provider_output = "provider-only incomplete payload and reasoning"
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        endpoint = request.url.path
+        payload = json.loads(request.content)
+        endpoints.append(endpoint)
+        prompts.append(
+            payload["input"][1]["content"]
+            if endpoint == "/v1/responses"
+            else payload["messages"][1]["content"]
+        )
+        if endpoint == "/v1/responses":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "incomplete",
+                    "output_text": '{"summary": "不得接受的部分结果"}',
+                    "incomplete_details": {"reason": raw_provider_output},
+                },
+                request=request,
+            )
+        assert payload["response_format"] == {"type": "json_object"}
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"summary": "有效总结"}'}}]},
+            request=request,
+        )
+
+    assert make_client(transport).generate_summary(original_asr) == "有效总结"
+    assert endpoints == ["/v1/responses", "/v1/responses", "/v1/chat/completions"]
+    assert all(original_asr in prompt for prompt in prompts)
+    assert all(raw_provider_output not in prompt for prompt in prompts)
+
+
+def test_responses_failed_status_is_terminal_without_exposing_payload() -> None:
     calls = 0
     raw_provider_output = "provider-only raw status payload"
 
@@ -808,7 +843,7 @@ def test_responses_terminal_status_is_classified_without_exposing_payload(
         return httpx.Response(
             200,
             json={
-                "status": response_status,
+                "status": "failed",
                 "output_text": '{"summary": "错误接受的总结"}',
                 "error": {"message": raw_provider_output},
             },

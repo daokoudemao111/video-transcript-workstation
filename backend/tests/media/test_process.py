@@ -12,6 +12,7 @@ from app.media.process import (
     ProcessInactivityError,
     ProcessRunner,
     ProcessTimeoutError,
+    _BoundedTextBuffer,
 )
 
 
@@ -169,6 +170,52 @@ def test_runner_keeps_active_process_beyond_inactivity_duration() -> None:
 
     assert result.exit_code == 0
     assert "5" in result.stdout
+
+
+def test_drain_requests_only_fixed_size_chunks_before_bounding_output() -> None:
+    class ControlledStream:
+        def __init__(self) -> None:
+            self.remaining = "x" * 10_000
+            self.read_sizes: list[int] = []
+            self.closed = False
+
+        def readline(self) -> str:
+            raise AssertionError("unbounded readline must not be used")
+
+        def read(self, size: int = -1) -> str:
+            assert size == 4096
+            self.read_sizes.append(size)
+            chunk, self.remaining = self.remaining[:size], self.remaining[size:]
+            return chunk
+
+        def close(self) -> None:
+            self.closed = True
+
+    stream = ControlledStream()
+    buffer = _BoundedTextBuffer(100)
+
+    ProcessRunner._drain(stream, buffer)  # type: ignore[arg-type]
+
+    assert stream.read_sizes == [4096, 4096, 4096, 4096]
+    assert stream.closed is True
+    assert len(buffer.value()) <= 100
+    assert "<truncated>" in buffer.value()
+
+
+def test_runner_treats_newline_free_periodic_output_as_activity() -> None:
+    code = (
+        "import sys,time; "
+        "[(sys.stdout.write('x'), sys.stdout.flush(), time.sleep(0.05)) "
+        "for _ in range(6)]"
+    )
+
+    result = ProcessRunner(poll_interval=0.01).run(
+        [sys.executable, "-c", code],
+        stage="无换行活跃下载",
+        inactivity_timeout_seconds=0.12,
+    )
+
+    assert result.stdout == "xxxxxx"
 
 
 def test_runner_bounds_stdout_and_stderr_while_process_is_running() -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import locale
 import os
 import re
@@ -262,8 +263,20 @@ class ProcessRunner:
         if stream is None:
             return
         try:
-            while chunk := stream.readline():
-                buffer.append(chunk)
+            raw_stream = getattr(stream, "buffer", None)
+            read_chunk = getattr(raw_stream, "read1", None)
+            if callable(read_chunk):
+                decoder = codecs.getincrementaldecoder(stream.encoding or "utf-8")(
+                    errors=stream.errors or "replace"
+                )
+                while chunk := read_chunk(4096):
+                    buffer.append(decoder.decode(chunk))
+                remaining = decoder.decode(b"", final=True)
+                if remaining:
+                    buffer.append(remaining)
+            else:
+                while chunk := stream.read(4096):
+                    buffer.append(chunk)
         finally:
             stream.close()
 

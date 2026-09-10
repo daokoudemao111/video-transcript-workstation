@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+
 import httpx
 from app.db.types import Platform
 from app.platforms.bilibili import BilibiliCollectionProvider
@@ -114,13 +118,104 @@ def test_douyin_collection_provider_reads_visible_video_cards() -> None:
     assert "showTab=favorite_collection" in DouyinCollectionProvider.COLLECTION_URL
 
 
-def test_douyin_collection_provider_refreshes_lazy_loaded_covers() -> None:
-    scripts: list[str] = []
+def test_douyin_collection_provider_preserves_meaningful_metadata_across_rounds() -> None:
+    node = shutil.which("node")
+    assert node is not None
+    rounds = [
+        [
+            {
+                "href": "https://www.douyin.com/video/7380000000000000000",
+                "innerText": "首轮标题",
+                "aria-label": "首轮备用标题",
+                "data-author": "首轮作者",
+                "currentSrc": "https://p.example/first.jpg",
+                "src": "https://p.example/first-src.jpg",
+                "data-src": "https://p.example/first-data-src.jpg",
+                "data-original": "https://p.example/first-original.jpg",
+            }
+        ],
+        [
+            {
+                "href": "https://www.douyin.com/video/7380000000000000000",
+                "innerText": " \n ",
+                "aria-label": "\t",
+                "data-author": "  ",
+                "currentSrc": " \n",
+                "src": "\t",
+                "data-src": "  ",
+                "data-original": " https://p.example/lazy-original.jpg ",
+            },
+            {
+                "href": "https://www.douyin.com/video/7380000000000000001",
+                "innerText": "第二个标题",
+                "data-author": "第二个作者",
+                "currentSrc": " ",
+                "src": "\t",
+                "data-src": "  ",
+                "data-original": "\n",
+            },
+            {
+                "href": "   ",
+                "innerText": "无效链接不应计数",
+                "data-author": "无效作者",
+                "currentSrc": "https://p.example/invalid.jpg",
+            },
+        ],
+        [
+            {
+                "href": "https://www.douyin.com/video/7380000000000000000",
+                "innerText": " ",
+                "data-author": "\t",
+                "currentSrc": " ",
+                "src": " ",
+                "data-src": " ",
+                "data-original": " https://p.example/lazy-original.jpg ",
+            },
+            {
+                "href": "https://www.douyin.com/video/7380000000000000001",
+                "innerText": "第二个标题",
+                "data-author": "第二个作者",
+                "currentSrc": "https://p.example/second.jpg",
+            },
+        ],
+    ]
 
     class Locator:
         def evaluate_all(self, script: str) -> list[dict[str, str]]:
-            scripts.append(script)
-            return []
+            harness = f"""
+const rounds = {json.dumps(rounds, ensure_ascii=False)};
+let round = 0;
+let scrolls = 0;
+const makeElement = (value) => ({{
+  href: value.href,
+  innerText: value.innerText,
+  getAttribute: (name) => value[name] ?? null,
+  querySelector: (selector) => selector === 'img' ? ({{
+    currentSrc: value.currentSrc,
+    src: value.src,
+    getAttribute: (name) => value[name] ?? null,
+  }}) : null,
+}});
+global.document = {{
+  documentElement: {{scrollHeight: 100}},
+  querySelectorAll: () => rounds[Math.min(round, rounds.length - 1)].map(makeElement),
+}};
+global.window = {{scrollTo: () => {{ scrolls += 1; round += 1; }}}};
+global.setTimeout = (resolve) => resolve();
+const collect = {script};
+collect().then((cards) => process.stdout.write(JSON.stringify({{cards, scrolls}})));
+"""
+            completed = subprocess.run(
+                [node, "-e", harness],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            result = json.loads(completed.stdout)
+            assert result["scrolls"] == 2
+            assert len(result["cards"]) == 2
+            return result["cards"]
 
     class Page:
         def goto(self, _url: str, *, wait_until: str) -> None:
@@ -132,21 +227,14 @@ def test_douyin_collection_provider_refreshes_lazy_loaded_covers() -> None:
         def locator(self, _selector: str) -> Locator:
             return Locator()
 
-    DouyinCollectionProvider(lambda: Page()).list_videos("default", page=2, page_size=10)
+    videos = DouyinCollectionProvider(lambda: Page()).list_videos(
+        "default", page=1, page_size=2
+    )
 
-    assert len(scripts) == 1
-    script = scripts[0]
-    assert "cards.has(href)) continue" not in script
-    assert "const existing = cards.get(href) || {};" in script
-    assert "image?.currentSrc" in script
-    assert "image?.src" in script
-    assert "image?.getAttribute('data-src')" in script
-    assert "image?.getAttribute('data-original')" in script
-    assert "cover_url: coverUrl || existing.cover_url || ''" in script
-    assert "const coveredCount" in script
-    assert "cards.size === previousCardCount" in script
-    assert "coveredCount === previousCoveredCount" in script
-    assert "targetCards.every((card) => Boolean(card.cover_url))" in script
+    assert [(video.title, video.author, video.cover_url) for video in videos] == [
+        ("首轮标题", "首轮作者", "https://p.example/lazy-original.jpg"),
+        ("第二个标题", "第二个作者", "https://p.example/second.jpg"),
+    ]
 
 
 def test_douyin_collection_provider_scrolls_and_slices_later_pages() -> None:
