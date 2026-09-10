@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
 from urllib.parse import urlsplit
@@ -35,6 +36,7 @@ from app.platforms.bilibili import (
 )
 from app.platforms.cookies import PlatformCookieProvider
 from app.platforms.douyin import DouyinAdapter
+from app.platforms.douyin_recovery import DouyinRecoveringResolver
 from app.platforms.registry import PlatformAdapterRegistry
 from app.platforms.runtime import PublicSubtitleFetcher, YtDlpMetadataResolver
 from app.platforms.security import resolve_public_short_url
@@ -54,6 +56,7 @@ class DefaultPipelineComponentsFactory:
         short_link_resolver: ShortLinkResolver = resolve_public_short_url,
         cookie_provider: PlatformCookieProvider | None = None,
         engine_config: EngineRuntimeConfig | None = None,
+        refresh_douyin_session: Callable[[], None] | None = None,
     ) -> None:
         self._settings = settings
         self._session_factory = session_factory
@@ -62,6 +65,7 @@ class DefaultPipelineComponentsFactory:
         self._subtitle_fetcher = subtitle_fetcher
         self._short_link_resolver = short_link_resolver
         self._cookie_provider = cookie_provider
+        self._refresh_douyin_session = refresh_douyin_session
         self._engine_config = engine_config or EngineRuntimeConfig.local()
         self._gpu_lock = GpuExclusiveLock()
         self._components: PipelineComponents | None = None
@@ -100,7 +104,10 @@ class DefaultPipelineComponentsFactory:
                     self._short_link_resolver,
                     bilibili_subtitle_resolver,
                 ),
-                DouyinAdapter(resolver, subtitles, self._short_link_resolver),
+                DouyinAdapter(
+                    DouyinRecoveringResolver(resolver, self._refresh_douyin_session),
+                    subtitles, self._short_link_resolver,
+                ),
             ]
         )
         cache = MediaCache(runtime_root)
@@ -114,6 +121,8 @@ class DefaultPipelineComponentsFactory:
                 cache,
                 self._runner,
                 cookie_provider=self._cookie_provider,
+                metadata_resolver=resolver,
+                refresh_douyin_session=self._refresh_douyin_session,
             ),
             audio=FfmpegProcessor(ffmpeg, ffprobe, cache, self._runner),
             asr=asr_service,

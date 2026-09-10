@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -21,7 +22,12 @@ from app.core.config import Settings
 from app.db.session import create_sqlite_engine
 from app.db.types import Platform, TaskStatus
 from app.engine_config import EngineRuntimeConfig
-from app.optimization.client import OnlineOptimizationClient, OptimizationError
+from app.optimization.client import (
+    InvalidOptimizationResponse,
+    OnlineOptimizationClient,
+    OptimizationError,
+)
+from app.optimization.http_compat import provider_error_message, should_fallback
 from app.optimization.service import TranscriptOptimizationService
 from app.optimization.types import OptimizationResult
 from app.pipeline.assembly import DefaultPipelineComponentsFactory
@@ -71,6 +77,39 @@ class LLMConnectionTestRequest(BaseModel):
     base_url: str
     model: str
     api_key: SecretStr
+
+
+LLM_CONNECTION_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["result"],
+    "properties": {"result": {"type": "string", "minLength": 1}},
+}
+
+
+def _parse_llm_connection_result(content: str) -> str:
+    def reject_duplicate_keys(
+        pairs: list[tuple[str, object]],
+    ) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError
+            result[key] = value
+        return result
+
+    try:
+        payload = json.loads(content, object_pairs_hook=reject_duplicate_keys)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        raise InvalidOptimizationResponse("文稿优化服务返回了无效结果") from None
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"result"}
+        or not isinstance(payload["result"], str)
+        or not payload["result"].strip()
+    ):
+        raise InvalidOptimizationResponse("文稿优化服务返回了无效结果")
+    return payload["result"]
 
 
 class TranscriptOptimizer(Protocol):
@@ -145,6 +184,7 @@ def create_app(
         short_link_resolver=short_link_resolver,
         cookie_provider=platform_sessions.cookies,
         engine_config=engine_config,
+        refresh_douyin_session=lambda: platform_sessions.refresh_douyin_session(),
     )
     readiness = PipelineReadiness(
         settings,
@@ -272,7 +312,11 @@ def create_app(
             status = platform_sessions.check(selected)
         except Exception as error:
             raise HTTPException(status_code=503, detail="无法检查平台登录状态，请重试") from error
-        return {"platform": selected.value, "status": status.value}
+        message_reader = getattr(platform_sessions, "check_message", None)
+        result = {"platform": selected.value, "status": status.value}
+        if callable(message_reader):
+            result["message"] = message_reader(selected)
+        return result
 
     def require_collection_service() -> CollectionService:
         return collections
@@ -429,39 +473,63 @@ def create_app(
         base_url = payload.base_url.rstrip("/")
         client = llm_test_client or httpx.Client()
         headers = {"Authorization": f"Bearer {payload.api_key.get_secret_value()}"}
+        used_chat_completions = False
         try:
             response = client.post(
                 f"{base_url}/responses",
                 headers=headers,
-                json={"model": payload.model, "input": "请只回复：好"},
+                json={
+                    "model": payload.model,
+                    "input": "请返回一个只包含 result 字段的 JSON 对象，result 必须是非空字符串。",
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": "connection_test",
+                            "strict": True,
+                            "schema": LLM_CONNECTION_SCHEMA,
+                        }
+                    },
+                },
                 timeout=30.0,
             )
-            if response.status_code in {404, 405}:
+            if should_fallback(response.status_code):
+                used_chat_completions = True
                 response = client.post(
                     f"{base_url}/chat/completions",
                     headers=headers,
                     json={
                         "model": payload.model,
-                        "messages": [{"role": "user", "content": "请只回复：好"}],
-                        "max_tokens": 8,
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": (
+                                    "请返回一个只包含 result 字段的 JSON 对象，"
+                                    "result 必须是非空字符串。"
+                                ),
+                            }
+                        ],
+                        "response_format": {"type": "json_object"},
+                        "max_tokens": 32,
                     },
                     timeout=30.0,
                 )
         except httpx.HTTPError:
             raise HTTPException(status_code=502, detail="无法连接文稿优化服务") from None
         if response.is_success:
+            try:
+                content = (
+                    OnlineOptimizationClient._chat_content(response)
+                    if used_chat_completions
+                    else OnlineOptimizationClient._responses_content(response)
+                )
+                _parse_llm_connection_result(content)
+            except OptimizationError as error:
+                raise HTTPException(status_code=502, detail=str(error)) from None
             return {"ok": True, "text": f"测试连接成功，模型 {payload.model} 可用"}
-        if response.status_code in {401, 403}:
-            detail = "文稿优化 API 密钥无效或无权限"
-        elif response.status_code in {402, 429}:
-            detail = "文稿优化 API 余额不足或请求过于频繁"
-        elif response.status_code in {400, 404}:
-            detail = "文稿优化模型不存在或配置无效"
-        elif response.status_code >= 500:
-            detail = "文稿优化服务暂时不可用"
-        else:
-            detail = "文稿优化请求被服务拒绝"
-        raise HTTPException(status_code=502, detail=detail)
+        raise HTTPException(
+            status_code=502,
+            detail=provider_error_message(response, payload.api_key.get_secret_value()),
+        )
 
     @app.post("/api/videos/import")
     def import_videos(payload: dict[str, object]) -> dict[str, object]:

@@ -53,12 +53,15 @@ class TranscriptionPipeline:
 
         try:
             adapter = components.adapters.for_url(task_video.video.url)
-            descriptor = adapter.resolve_video(
-                task_video.video.url,
-                cancel_requested=context.interruption_requested,
-            )
+            descriptor = task_video.reusable_descriptor()
+            if descriptor is None:
+                descriptor = adapter.resolve_video(
+                    task_video.video.url,
+                    cancel_requested=context.interruption_requested,
+                )
             context.checkpoint("metadata", 0.02)
-            self._repository.update_video(task_video.video.id, descriptor)
+            if task_video.reusable_descriptor() is None:
+                self._repository.update_video(task_video.video.id, descriptor)
         except ProcessCancelledError:
             context.checkpoint("metadata", 0.02)
             raise
@@ -66,7 +69,7 @@ class TranscriptionPipeline:
             self._raise_stage("获取视频信息失败", platform_error_message(error))
         context.checkpoint("metadata", 0.10)
 
-
+        context.checkpoint("download", 0.10)
         try:
             media = components.downloader.download(
                 descriptor,
@@ -77,7 +80,6 @@ class TranscriptionPipeline:
             raise
         except (MediaDownloadError, ProcessExecutionError) as error:
             self._raise_stage("下载视频失败", str(error))
-        context.checkpoint("download", 0.10)
         self._repository.save_artifact(context.task_id, ArtifactKind.VIDEO, media)
         context.checkpoint("download", 0.42)
 

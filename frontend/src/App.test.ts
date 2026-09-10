@@ -113,6 +113,29 @@ beforeEach(() => {
 })
 
 describe('workstation', () => {
+  it('keeps the main view live after retry first returns waiting', async () => {
+    vi.useFakeTimers()
+    let status: TaskItem['status'] = 'failed'
+    vi.mocked(api.listTasks).mockImplementation(async () => taskPage([{ ...waitingTask, status }]))
+    const wrapper = mount(App)
+    try {
+      await flushPromises()
+      status = 'waiting'
+      await wrapper.get('[data-testid="retry-1"]').trigger('click')
+      await flushPromises()
+      status = 'processing'
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="task-row-1"]').text()).toContain('处理中')
+      status = 'succeeded'
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="task-row-1"]').text()).toContain('已完成')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
   it('shows the top actions and three workspace regions', () => {
     const wrapper = mount(App)
 
@@ -165,6 +188,46 @@ describe('workstation', () => {
     expect(wrapper.text()).toContain('请先完成B站登录，再读取收藏夹')
   })
 
+  it('shows the safe backend reason when a login check is inconclusive', async () => {
+    vi.mocked(api.listPlatformSessions).mockResolvedValue([
+      { platform: 'bilibili', status: 'logged_in' },
+      { platform: 'douyin', status: 'cached' },
+    ])
+    vi.mocked(api.checkPlatformSession).mockResolvedValue({
+      platform: 'douyin',
+      status: 'cached',
+      message: '平台页面结构已变化，无法确认账号状态；已保留登录信息',
+    })
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('[data-testid="nav-collections"]').trigger('click')
+    await flushPromises()
+    const checks = wrapper.findAll('button').filter(button => button.text() === '检查')
+    await checks[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('平台页面结构已变化，无法确认账号状态')
+  })
+
+  it('updates a confirmed login without showing the success message as an error', async () => {
+    vi.mocked(api.listPlatformSessions).mockResolvedValue([
+      { platform: 'bilibili', status: 'logged_in' },
+      { platform: 'douyin', status: 'cached' },
+    ])
+    vi.mocked(api.checkPlatformSession).mockResolvedValue({
+      platform: 'douyin',
+      status: 'logged_in',
+      message: '已通过平台页面在线确认登录',
+    })
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('[data-testid="nav-collections"]').trigger('click')
+    const checks = wrapper.findAll('button').filter(button => button.text() === '检查')
+    await checks[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('抖音已登录')
+    expect(wrapper.text()).not.toContain('已通过平台页面在线确认登录')
+  })
+
   it('closes the embedded QR dialog without affecting the workbench', async () => {
     const wrapper = mount(App)
     await flushPromises()
@@ -201,6 +264,7 @@ describe('workstation', () => {
       expect(api.pollPlatformQRLogin).toHaveBeenCalledWith('bilibili')
       expect(wrapper.find('[data-testid="qr-login-dialog"]').exists()).toBe(false)
       expect(wrapper.text()).toContain('已登录')
+      expect(wrapper.find('.notice-error').exists()).toBe(false)
       wrapper.unmount()
     } finally {
       vi.useRealTimers()
@@ -689,7 +753,7 @@ describe('workstation', () => {
     const wrapper = mount(App)
     await flushPromises()
 
-    expect(wrapper.get('[role="alert"]').text()).toContain('无法连接本机后端')
+    expect(wrapper.get('[role="status"]').text()).toContain('无法连接本机后端')
   })
 
   it('ignores an older history response that finishes after an import refresh', async () => {
@@ -863,6 +927,42 @@ describe('workstation', () => {
     expect(wrapper.get('[data-testid="task-detail-page"]').text()).toContain(
       'BV1abCDefGhI',
     )
+  })
+
+  it('allows saved sessions to attempt collection loading without logging in again', async () => {
+    vi.mocked(api.listPlatformSessions).mockResolvedValue([
+      { platform: 'bilibili', status: 'cached' },
+      { platform: 'douyin', status: 'cached' },
+    ])
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '读取收藏夹')!.trigger('click')
+    await flushPromises()
+    expect(api.listCollections).toHaveBeenCalledWith('bilibili')
+    expect(wrapper.text()).not.toContain('请先完成B站登录')
+    wrapper.unmount()
+  })
+
+  it('keeps transcript DOM mounted while background polling reloads it', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(App)
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="task-detail-1"]').trigger('click')
+      await flushPromises()
+      const tab = wrapper.get('[data-testid="tab-asr"]').element
+      const pending = deferred<api.TranscriptDetail>()
+      vi.mocked(api.getTranscript).mockReturnValue(pending.promise)
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.text()).toContain('ASR 内容')
+      expect(wrapper.get('[data-testid="tab-asr"]').element).toBe(tab)
+      pending.resolve(emptyTranscript)
+      await flushPromises()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('generates an optimized transcript and reloads it', async () => {

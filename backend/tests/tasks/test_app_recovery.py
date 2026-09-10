@@ -37,8 +37,9 @@ def test_application_startup_recovers_interrupted_task(tmp_path: Path) -> None:
     with Session(verification_engine) as session:
         recovered = session.get(TranscriptionTask, task_id)
         assert recovered is not None
-        assert recovered.status is TaskStatus.WAITING
-        assert [event.event_type for event in recovered.events] == ["recovered"]
+        assert recovered.status is TaskStatus.FAILED
+        assert recovered.error_message == "上次处理被异常中断，请重试"
+        assert [event.event_type for event in recovered.events] == ["fail"]
     verification_engine.dispose()
 
 

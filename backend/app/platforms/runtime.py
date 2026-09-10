@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from threading import local
 from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from app.media.process import ProcessCancelledError
+from app.media.process import ProcessCancelledError, ProcessTimeoutError
 from app.platforms.cookies import sensitive_cookie_values, temporary_cookie_file
 from app.platforms.errors import (
     PlatformResponseError,
@@ -23,6 +26,12 @@ class ProcessOutput(Protocol):
     stdout: str
 
 
+@dataclass(frozen=True)
+class DownloadSnapshot:
+    payload: Mapping[str, Any]
+    cookies: tuple[Mapping[str, Any], ...]
+
+
 class MetadataProcessRunner(Protocol):
     def run(
         self,
@@ -31,6 +40,7 @@ class MetadataProcessRunner(Protocol):
         stage: str,
         cancel_requested: Callable[[], bool] | None = None,
         sensitive_values: Sequence[str] = (),
+        timeout_seconds: float | None = None,
     ) -> ProcessOutput: ...
 
 
@@ -48,6 +58,19 @@ class YtDlpMetadataResolver:
         self._runtime_root = runtime_root.resolve()
         self._runner = runner
         self._cookie_provider = cookie_provider
+        self._snapshot_state = local()
+
+    def download_snapshot(
+        self, url: str, *, refresh: bool = False,
+        cancel_requested: Callable[[], bool] | None = None,
+    ) -> DownloadSnapshot:
+        if cancel_requested and cancel_requested():
+            raise ProcessCancelledError('metadata cancelled')
+        cached = getattr(self._snapshot_state, 'value', None)
+        if refresh or cached is None or cached[0] != url or time.monotonic() - cached[1] >= 60:
+            self.extract(url, cancel_requested=cancel_requested)
+            cached = self._snapshot_state.value
+        return deepcopy(cached[2])
 
     def extract(
         self,
@@ -55,12 +78,19 @@ class YtDlpMetadataResolver:
         *,
         cancel_requested: Callable[[], bool] | None = None,
     ) -> Mapping[str, Any]:
+        self._snapshot_state.value = None
         try:
             cookies = tuple(self._cookie_provider(url)) if self._cookie_provider else ()
             with temporary_cookie_file(self._runtime_root, cookies) as cookie_file:
                 arguments = [
                     str(self._executable),
                     "--no-config",
+                    "--socket-timeout",
+                    "15",
+                    "--retries",
+                    "2",
+                    "--extractor-retries",
+                    "2",
                     "--skip-download",
                     "--no-playlist",
                     "--dump-single-json",
@@ -76,8 +106,11 @@ class YtDlpMetadataResolver:
                     stage="resolve platform metadata",
                     cancel_requested=cancel_requested,
                     sensitive_values=sensitive_values,
+                    timeout_seconds=90.0,
                 )
             payload = json.loads(result.stdout)
+        except ProcessTimeoutError:
+            raise ResolverFailure("timeout", "metadata resolution timed out") from None
         except (ProcessCancelledError, ResolverFailure, UnsafeRedirectError):
             raise
         except json.JSONDecodeError:
@@ -89,23 +122,32 @@ class YtDlpMetadataResolver:
             raise _classify_resolver_error(stderr) from None
         if not isinstance(payload, Mapping):
             raise ResolverFailure("response", "yt-dlp JSON root is not an object")
+        self._snapshot_state.value = (
+            url, time.monotonic(), DownloadSnapshot(deepcopy(payload), deepcopy(cookies)),
+        )
         return payload
 
 def _classify_resolver_error(stderr: str) -> ResolverFailure:
     lowered = stderr.lower()
     if any(value in lowered for value in ("captcha", "verification")):
         return ResolverFailure("verification_required", "manual verification required")
+    if 'private video' in lowered:
+        return ResolverFailure('not_found', 'video is private')
     if any(
         value in lowered
-        for value in ("sign in", "login", "log in", "fresh cookies", "cookies are needed")
+        for value in ("sign in", "login required", "log in to", "login is required")
     ):
         return ResolverFailure("login_required", "login required")
     if "429" in lowered or "too many requests" in lowered:
         return ResolverFailure("rate_limited", "platform rate limited the request")
     if "404" in lowered or "unavailable" in lowered or "not found" in lowered:
         return ResolverFailure("not_found", "video was not found")
-    if any(value in lowered for value in ("403", "private video", "access denied")):
+    if 'fresh cookies' in lowered or 'cookies are needed' in lowered:
+        return ResolverFailure('session_refresh', 'platform session needs refresh')
+    if any(value in lowered for value in ("403", "access denied")):
         return ResolverFailure("access_denied", "platform denied access")
+    if any(value in lowered for value in ('timed out', 'timeout', 'connection reset', '502', '503')):
+        return ResolverFailure('timeout', 'platform connection failed')
     return ResolverFailure("response", "platform metadata resolution failed")
 
 

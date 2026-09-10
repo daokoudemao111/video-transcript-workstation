@@ -55,29 +55,53 @@ class DouyinCollectionProvider:
             if callable(wait_for_timeout):
                 wait_for_timeout(3000)
             target_count = page * page_size
-            max_rounds = max(12, page * 6)
+            target_start = (page - 1) * page_size
+            max_rounds = min(max(30, page * 10), 60)
+            stable_round_limit = 8
             return page_object.locator("a[href*='/video/']").evaluate_all(
                 f"""
             async () => {{
               const cards = new Map();
-              let unchangedRounds = 0;
-              let previousSize = 0;
+              const meaningful = (value) => typeof value === 'string' ? value.trim() : '';
+              window.scrollTo(0, 0);
+              await new Promise((resolve) => setTimeout(resolve, 200));
+              let stableRounds = 0;
+              let previousSignature = '';
               for (let round = 0; round < {max_rounds}; round += 1) {{
-                for (const element of document.querySelectorAll("a[href*='/video/']")) {{
-                  const href = element.href || '';
-                  if (!href || cards.has(href)) continue;
+                const elements = [...document.querySelectorAll("a[href*='/video/']")];
+                for (const element of elements) {{
+                  const href = meaningful(element.href);
+                  if (!href) continue;
+                  const existing = cards.get(href) || {{}};
+                  const image = element.querySelector('img');
+                  const coverUrl = meaningful(image?.currentSrc) || meaningful(image?.src) || meaningful(image?.getAttribute('data-src')) || meaningful(image?.getAttribute('data-original'));
                   cards.set(href, {{
                     href,
-                    title: element.innerText || element.getAttribute('aria-label') || '',
-                    author: element.getAttribute('data-author') || '',
-                    cover_url: element.querySelector('img')?.src || ''
+                    title: meaningful(element.innerText) || meaningful(element.getAttribute('aria-label')) || existing.title || '',
+                    author: meaningful(element.getAttribute('data-author')) || existing.author || '',
+                    cover_url: coverUrl || existing.cover_url || ''
                   }});
                 }}
-                if (cards.size >= {target_count}) break;
-                unchangedRounds = cards.size === previousSize ? unchangedRounds + 1 : 0;
-                if (unchangedRounds >= 3) break;
-                previousSize = cards.size;
-                window.scrollTo(0, document.documentElement.scrollHeight);
+                const coveredCount = [...cards.values()].filter((card) => Boolean(card.cover_url)).length;
+                const targetCards = [...cards.values()].slice({target_start}, {target_count});
+                if (cards.size >= {target_count} &&
+                    targetCards.length === {target_count - target_start} &&
+                    targetCards.every((card) => Boolean(card.cover_url))) break;
+                const scrollHeight = document.documentElement.scrollHeight;
+                const lastHref = meaningful(elements.at(-1)?.href);
+                const atBottom = window.scrollY + window.innerHeight >= scrollHeight - 2;
+                const signature = JSON.stringify([
+                  cards.size,
+                  coveredCount,
+                  scrollHeight,
+                  window.scrollY,
+                  lastHref,
+                  atBottom,
+                ]);
+                stableRounds = signature === previousSignature ? stableRounds + 1 : 0;
+                if (stableRounds >= {stable_round_limit} && atBottom) break;
+                previousSignature = signature;
+                window.scrollTo(0, scrollHeight);
                 await new Promise((resolve) => setTimeout(resolve, 800));
               }}
               return [...cards.values()];

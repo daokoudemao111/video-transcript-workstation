@@ -83,78 +83,103 @@ def seeded_repository(
     return repository, task.id
 
 
-class FailingClient:
-    def __init__(self, message: str = "中转站暂时不可用") -> None:
-        self.message = message
-        self.prompts: list[str] = []
-
-    def generate(self, prompt: str) -> OptimizationResult:
-        self.prompts.append(prompt)
-        raise OptimizationError(self.message)
-
-
 class RecordingClient:
-    def __init__(self, *, fail_final: bool = False) -> None:
-        self.fail_final = fail_final
-        self.prompts: list[str] = []
+    def __init__(
+        self,
+        *,
+        fail_section: str | None = None,
+        fail_chunk: int | None = None,
+        fail_global_summary: bool = False,
+        invalid_result: bool = False,
+        empty_chapter_chunk: int | None = None,
+    ) -> None:
+        self.fail_section = fail_section
+        self.fail_chunk = fail_chunk
+        self.fail_global_summary = fail_global_summary
+        self.invalid_result = invalid_result
+        self.empty_chapter_chunk = empty_chapter_chunk
+        self.calls: list[tuple[str, str]] = []
         self.chunk_articles: list[str] = []
-        self.results: list[OptimizationResult] = []
+        self.chunk_summaries: list[str] = []
+        self.chunk_count = 0
 
-    def generate(self, prompt: str) -> OptimizationResult:
-        self.prompts.append(prompt)
+    def generate_summary(self, prompt: str) -> str:
+        self.calls.append(("summary", prompt))
         if "全局总结" in prompt:
-            if self.fail_final:
-                raise OptimizationError("最终总结失败")
-            return OptimizationResult(summary="全局总结", chapters=(), article="摘要占位")
-        index = len(self.results)
-        start_ms = index * 1000
-        article = f"分块正文{index + 1}"
-        result = OptimizationResult(
-            summary=f"分块摘要{index + 1}",
-            chapters=(
-                OptimizationChapter(
-                    start_ms=start_ms,
-                    end_ms=start_ms + 1000,
-                    title=f"章节{index + 1}",
-                    description=f"说明{index + 1}",
-                ),
+            if self.fail_global_summary:
+                raise OptimizationError("服务暂时不可用")
+            return "全局总结"
+        self.chunk_count += 1
+        if self.fail_section == "summary" and self.chunk_count == self.fail_chunk:
+            raise OptimizationError("服务暂时不可用")
+        summary = "" if self.invalid_result else f"分块摘要{self.chunk_count}"
+        self.chunk_summaries.append(summary)
+        return summary
+
+    def generate_chapters(self, prompt: str) -> tuple[OptimizationChapter, ...]:
+        self.calls.append(("chapters", prompt))
+        if self.fail_section == "chapters" and self.chunk_count == self.fail_chunk:
+            raise OptimizationError("服务暂时不可用")
+        if self.chunk_count == self.empty_chapter_chunk:
+            return ()
+        start_ms = (self.chunk_count - 1) * 1000
+        return (
+            OptimizationChapter(
+                start_ms=start_ms,
+                end_ms=start_ms + 1000,
+                title=f"章节{self.chunk_count}",
+                description=f"说明{self.chunk_count}",
             ),
-            article=article,
         )
+
+    def generate_article(self, prompt: str) -> str:
+        self.calls.append(("article", prompt))
+        if self.fail_section == "article" and self.chunk_count == self.fail_chunk:
+            raise OptimizationError("服务暂时不可用")
+        article = "" if self.invalid_result else f"分块正文{self.chunk_count}"
         self.chunk_articles.append(article)
-        self.results.append(result)
-        return result
+        return article
 
 
 def test_service_uses_asr_segments_and_preserves_old_result_on_failure(
     tmp_path: Path,
 ) -> None:
     repository, task_id = seeded_repository(tmp_path)
-    client = FailingClient()
+    client = RecordingClient(fail_section="summary", fail_chunk=1)
     service = TranscriptOptimizationService(repository, client, max_chunk_chars=20)
 
-    with pytest.raises(OptimizationError, match="中转站暂时不可用"):
+    with pytest.raises(OptimizationError, match="^第 1/2 块摘要：服务暂时不可用$"):
         service.generate(task_id)
 
     assert repository.get_detail(task_id).optimized.summary == "旧总结"
-    assert "第一段语音识别内容" in client.prompts[0]
-    assert "[0-1000]" in client.prompts[0]
-    assert "不得发送的平台字幕" not in client.prompts[0]
-    assert "不得发送的融合稿" not in client.prompts[0]
+    assert "第一段语音识别内容" in client.calls[0][1]
+    assert "[0-1000]" in client.calls[0][1]
+    assert "不得发送的平台字幕" not in client.calls[0][1]
+    assert "不得发送的融合稿" not in client.calls[0][1]
 
 
-def test_long_asr_is_split_on_segment_boundaries_and_merged(tmp_path: Path) -> None:
+def test_long_asr_is_split_on_segment_boundaries_and_merged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     segment_texts = ("甲" * 12, "乙" * 12, "丙" * 12)
     repository, task_id = seeded_repository(tmp_path, segment_texts=segment_texts)
     client = RecordingClient()
+    saved: list[OptimizationResult] = []
+    original_save = repository.save_optimization
+
+    def save_once(task_id: int, result: OptimizationResult) -> OptimizationResult:
+        saved.append(result)
+        return original_save(task_id, result)
+
+    monkeypatch.setattr(repository, "save_optimization", save_once)
 
     result = TranscriptOptimizationService(
         repository, client, max_chunk_chars=20
     ).generate(task_id)
 
-    assert len(client.results) == 3
-    assert len(client.prompts) == 4
-    chunk_prompts = client.prompts[:-1]
+    assert client.chunk_count == 3
+    assert len(client.calls) == 10
+    chunk_prompts = [prompt for section, prompt in client.calls if section == "article"]
     for text in segment_texts:
         assert sum(text in prompt for prompt in chunk_prompts) == 1
     assert "[0-1000]" in chunk_prompts[0]
@@ -162,10 +187,9 @@ def test_long_asr_is_split_on_segment_boundaries_and_merged(tmp_path: Path) -> N
     assert "[2000-3000]" in chunk_prompts[2]
     assert result.summary == "全局总结"
     assert result.article == "\n\n".join(client.chunk_articles)
-    assert result.chapters == tuple(
-        chapter for chunk in client.results for chapter in chunk.chapters
-    )
-    assert all(summary in client.prompts[-1] for summary in ["分块摘要1", "分块摘要2", "分块摘要3"])
+    assert [chapter.start_ms for chapter in result.chapters] == [0, 1000, 2000]
+    assert all(summary in client.calls[-1][1] for summary in client.chunk_summaries)
+    assert saved == [result]
     assert repository.get_detail(task_id).optimized.summary == "全局总结"
 
 
@@ -175,8 +199,8 @@ def test_short_asr_makes_one_request_and_saves_complete_result(tmp_path: Path) -
 
     result = TranscriptOptimizationService(repository, client, max_chunk_chars=20).generate(task_id)
 
-    assert len(client.prompts) == 1
-    assert result == client.results[0]
+    assert [section for section, _ in client.calls] == ["summary", "chapters", "article"]
+    assert result.summary == "分块摘要1"
     assert repository.get_detail(task_id).optimized.article == result.article
 
 
@@ -185,12 +209,125 @@ def test_final_summary_failure_preserves_old_result(tmp_path: Path) -> None:
         tmp_path,
         segment_texts=("甲" * 12, "乙" * 12),
     )
-    client = RecordingClient(fail_final=True)
+    client = RecordingClient(fail_global_summary=True)
 
-    with pytest.raises(OptimizationError, match="最终总结失败"):
+    with pytest.raises(OptimizationError, match="^全局摘要：服务暂时不可用$"):
         TranscriptOptimizationService(repository, client, max_chunk_chars=20).generate(task_id)
 
-    assert len(client.results) == 2
+    assert client.chunk_count == 2
+    assert repository.get_detail(task_id).optimized.summary == "旧总结"
+
+
+def test_numbered_chunk_failure_preserves_old_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, task_id = seeded_repository(
+        tmp_path,
+        segment_texts=("甲" * 12, "乙" * 12, "丙" * 12),
+    )
+    client = RecordingClient(fail_section="article", fail_chunk=2)
+    saved: list[OptimizationResult] = []
+    original_save = repository.save_optimization
+
+    def save_if_called(task_id: int, result: OptimizationResult) -> OptimizationResult:
+        saved.append(result)
+        return original_save(task_id, result)
+
+    monkeypatch.setattr(repository, "save_optimization", save_if_called)
+
+    with pytest.raises(
+        OptimizationError, match="^第 2/3 块正文：服务暂时不可用$"
+    ):
+        TranscriptOptimizationService(
+            repository, client, max_chunk_chars=20
+        ).generate(task_id)
+
+    assert [section for section, _ in client.calls] == [
+        "summary",
+        "chapters",
+        "article",
+        "summary",
+        "chapters",
+        "article",
+    ]
+    assert saved == []
+    assert repository.get_detail(task_id).optimized.summary == "旧总结"
+
+
+def test_default_chunk_budget_partitions_all_segments_exactly_once(
+    tmp_path: Path,
+) -> None:
+    segment_texts = ("甲" * 7000, "乙" * 7000, "丙" * 7000)
+    repository, task_id = seeded_repository(tmp_path, segment_texts=segment_texts)
+    client = RecordingClient()
+
+    TranscriptOptimizationService(repository, client).generate(task_id)
+
+    chunk_prompts = [prompt for section, prompt in client.calls if section == "article"]
+    assert len(chunk_prompts) == 3
+    for text in segment_texts:
+        assert sum(text in prompt for prompt in chunk_prompts) == 1
+
+
+def test_invalid_three_part_result_preserves_old_result(tmp_path: Path) -> None:
+    repository, task_id = seeded_repository(tmp_path, segment_texts=("短内容",))
+
+    with pytest.raises(OptimizationError, match="^最终优化稿结构无效$"):
+        TranscriptOptimizationService(repository, RecordingClient(invalid_result=True)).generate(task_id)
+
+    assert repository.get_detail(task_id).optimized.summary == "旧总结"
+
+
+def test_empty_chapters_from_client_are_not_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, task_id = seeded_repository(tmp_path, segment_texts=("短内容",))
+    client = RecordingClient()
+    saved: list[OptimizationResult] = []
+
+    monkeypatch.setattr(client, "generate_chapters", lambda prompt: ())
+    monkeypatch.setattr(
+        repository,
+        "save_optimization",
+        lambda task_id, result: saved.append(result),
+    )
+
+    with pytest.raises(OptimizationError, match="^第 1/1 块章节为空$"):
+        TranscriptOptimizationService(repository, client).generate(task_id)
+
+    assert saved == []
+    assert repository.get_detail(task_id).optimized.summary == "旧总结"
+
+
+def test_empty_chapters_in_one_chunk_fail_before_merge_and_are_not_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, task_id = seeded_repository(
+        tmp_path,
+        segment_texts=("甲" * 12, "乙" * 12),
+    )
+    client = RecordingClient(empty_chapter_chunk=2)
+    saved: list[OptimizationResult] = []
+
+    monkeypatch.setattr(
+        repository,
+        "save_optimization",
+        lambda task_id, result: saved.append(result),
+    )
+
+    with pytest.raises(OptimizationError, match="^第 2/2 块章节为空$"):
+        TranscriptOptimizationService(
+            repository, client, max_chunk_chars=20
+        ).generate(task_id)
+
+    assert [section for section, _ in client.calls] == [
+        "summary",
+        "chapters",
+        "article",
+        "summary",
+        "chapters",
+    ]
+    assert saved == []
     assert repository.get_detail(task_id).optimized.summary == "旧总结"
 
 
@@ -201,4 +338,4 @@ def test_missing_asr_is_rejected_without_calling_client(tmp_path: Path) -> None:
     with pytest.raises(OptimizationError, match="该任务尚无可优化的 ASR 结果"):
         TranscriptOptimizationService(repository, client).generate(task_id)
 
-    assert client.prompts == []
+    assert client.calls == []

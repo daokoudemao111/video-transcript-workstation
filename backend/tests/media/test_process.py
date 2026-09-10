@@ -6,7 +6,14 @@ import time
 from pathlib import Path
 
 import pytest
-from app.media.process import ProcessCancelledError, ProcessExecutionError, ProcessRunner
+from app.media.process import (
+    ProcessCancelledError,
+    ProcessExecutionError,
+    ProcessInactivityError,
+    ProcessRunner,
+    ProcessTimeoutError,
+    _BoundedTextBuffer,
+)
 
 
 def test_runner_preserves_unicode_arguments_with_spaces(tmp_path: Path) -> None:
@@ -25,6 +32,44 @@ def test_runner_preserves_unicode_arguments_with_spaces(tmp_path: Path) -> None:
 def test_runner_rejects_shell_command_strings() -> None:
     with pytest.raises(TypeError, match="argument array"):
         ProcessRunner().run("program --unsafe", stage="测试参数")  # type: ignore[arg-type]
+
+
+def test_runner_does_not_inherit_desktop_watchdog_stdin(tmp_path: Path) -> None:
+    backend_root = Path(__file__).resolve().parents[2]
+    script = tmp_path / "desktop_parent.py"
+    script.write_text(
+        "import os,sys,threading\n"
+        f"sys.path.insert(0, {str(backend_root)!r})\n"
+        "from app.media.process import ProcessRunner\n"
+        "threading.Thread(target=lambda: sys.stdin.buffer.read(1), daemon=True).start()\n"
+        "try:\n"
+        "    result = ProcessRunner(terminate_timeout=0.2).run(\n"
+        "        [sys.executable, '-c', 'import sys; print(repr(sys.stdin.read(1)))'],\n"
+        "        stage='stdin isolation', timeout_seconds=2)\n"
+        "    print(result.stdout.strip(), flush=True)\n"
+        "except Exception as error:\n"
+        "    print(type(error).__name__, flush=True)\n"
+        "os._exit(0)\n",
+        encoding="utf-8",
+    )
+    parent = subprocess.Popen(
+        [sys.executable, str(script)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        # Keep the desktop parent's stdin open while its child starts.
+        # communicate() would close it and accidentally conceal the regression.
+        parent.wait(timeout=10)
+        stdout, stderr = parent.communicate()
+        assert parent.returncode == 0, stderr
+        assert stdout.strip() == "''", (stdout, stderr)
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        parent.communicate()
 
 
 def test_runner_reports_stage_exit_code_and_redacted_bounded_stderr() -> None:
@@ -87,6 +132,90 @@ def test_runner_terminates_process_when_cancellation_is_requested() -> None:
         )
 
     assert checks >= 3
+
+
+def test_runner_terminates_hanging_process_at_wall_timeout() -> None:
+    started = time.monotonic()
+
+    with pytest.raises(ProcessTimeoutError, match="获取视频信息.*0.1"):
+        ProcessRunner(poll_interval=0.01, terminate_timeout=0.2).run(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stage="获取视频信息",
+            timeout_seconds=0.1,
+        )
+
+    assert time.monotonic() - started < 2.0
+
+
+def test_runner_terminates_process_after_output_inactivity() -> None:
+    with pytest.raises(ProcessInactivityError, match="下载视频.*0.1"):
+        ProcessRunner(poll_interval=0.01, terminate_timeout=0.2).run(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stage="下载视频",
+            inactivity_timeout_seconds=0.1,
+        )
+
+
+def test_runner_keeps_active_process_beyond_inactivity_duration() -> None:
+    code = (
+        "import sys,time; "
+        "[(print(i, flush=True), time.sleep(0.05)) for i in range(6)]"
+    )
+
+    result = ProcessRunner(poll_interval=0.01).run(
+        [sys.executable, "-c", code],
+        stage="活跃下载",
+        inactivity_timeout_seconds=0.12,
+    )
+
+    assert result.exit_code == 0
+    assert "5" in result.stdout
+
+
+def test_drain_requests_only_fixed_size_chunks_before_bounding_output() -> None:
+    class ControlledStream:
+        def __init__(self) -> None:
+            self.remaining = "x" * 10_000
+            self.read_sizes: list[int] = []
+            self.closed = False
+
+        def readline(self) -> str:
+            raise AssertionError("unbounded readline must not be used")
+
+        def read(self, size: int = -1) -> str:
+            assert size == 4096
+            self.read_sizes.append(size)
+            chunk, self.remaining = self.remaining[:size], self.remaining[size:]
+            return chunk
+
+        def close(self) -> None:
+            self.closed = True
+
+    stream = ControlledStream()
+    buffer = _BoundedTextBuffer(100)
+
+    ProcessRunner._drain(stream, buffer)  # type: ignore[arg-type]
+
+    assert stream.read_sizes == [4096, 4096, 4096, 4096]
+    assert stream.closed is True
+    assert len(buffer.value()) <= 100
+    assert "<truncated>" in buffer.value()
+
+
+def test_runner_treats_newline_free_periodic_output_as_activity() -> None:
+    code = (
+        "import sys,time; "
+        "[(sys.stdout.write('x'), sys.stdout.flush(), time.sleep(0.05)) "
+        "for _ in range(6)]"
+    )
+
+    result = ProcessRunner(poll_interval=0.01).run(
+        [sys.executable, "-c", code],
+        stage="无换行活跃下载",
+        inactivity_timeout_seconds=0.12,
+    )
+
+    assert result.stdout == "xxxxxx"
 
 
 def test_runner_bounds_stdout_and_stderr_while_process_is_running() -> None:

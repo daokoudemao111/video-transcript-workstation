@@ -51,6 +51,7 @@ function sessionFor(platform: Platform) {
 }
 
 const statusLabels: Record<PlatformSessionItem['status'], string> = {
+  cached: '已保存登录信息，待在线确认',
   logged_out: '未登录',
   logging_in: '等待扫码',
   logged_in: '已登录',
@@ -108,7 +109,7 @@ async function checkQRLogin() {
       stopQRCheck()
       qrOpen.value = false
       qrImage.value = null
-      error.value = `${platformLabels[platform]}登录成功`
+      error.value = ''
       return
     }
     if (result.status === 'expired' || result.status === 'verification_required') {
@@ -148,6 +149,11 @@ async function check(platform: Platform) {
   try {
     const result = await checkPlatformSession(platform)
     sessions.value = sessions.value.map((item) => item.platform === platform ? result : item)
+    error.value = result.status === 'logged_in'
+      ? ''
+      : result.message || (result.status === 'cached'
+        ? '暂时无法在线确认登录，已保留登录信息；请稍后检查或在平台页面确认。'
+        : '')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '检查登录状态失败'
   } finally {
@@ -203,7 +209,7 @@ async function loadCollections() {
   collectionBusy.value = true
   error.value = ''
   resetCollectionBrowser()
-  if (sessionFor(requestedPlatform)?.status !== 'logged_in') {
+  if (!['logged_in', 'cached'].includes(sessionFor(requestedPlatform)?.status || '')) {
     error.value = `请先完成${platformLabels[requestedPlatform]}登录，再读取收藏夹`
     collectionBusy.value = false
     return
@@ -305,7 +311,7 @@ onUnmounted(() => {
       <div class="session-actions">
         <button class="button button-compact" type="button" :disabled="sessionBusy" @click="login(platform)"><span v-if="sessionAction === `login:${platform}`" class="loading-spinner" aria-hidden="true"></span>{{ sessionAction === `login:${platform}` ? '正在生成二维码…' : '扫码登录' }}</button>
         <button class="button button-compact" type="button" :disabled="sessionBusy" @click="check(platform)"><span v-if="sessionAction === `check:${platform}`" class="loading-spinner" aria-hidden="true"></span>{{ sessionAction === `check:${platform}` ? '检查中…' : '检查' }}</button>
-        <button class="button button-compact button-danger" type="button" :disabled="sessionBusy || sessionFor(platform)?.status !== 'logged_in'" @click="logout(platform)"><span v-if="sessionAction === `logout:${platform}`" class="loading-spinner" aria-hidden="true"></span>{{ sessionAction === `logout:${platform}` ? '退出中…' : '退出登录' }}</button>
+        <button class="button button-compact button-danger" type="button" :disabled="sessionBusy || !['logged_in', 'cached', 'verification_required'].includes(sessionFor(platform)?.status || '')" @click="logout(platform)"><span v-if="sessionAction === `logout:${platform}`" class="loading-spinner" aria-hidden="true"></span>{{ sessionAction === `logout:${platform}` ? '退出中…' : '退出登录' }}</button>
       </div>
     </div>
     <div class="collection-toolbar">

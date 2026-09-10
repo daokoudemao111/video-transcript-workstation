@@ -8,7 +8,12 @@ import pytest
 from app.db.types import Platform
 from app.media.cache import MediaCache
 from app.media.downloader import MediaDownloadError, YtDlpDownloader
-from app.media.process import ProcessCancelledError, ProcessExecutionError, ProcessResult
+from app.media.process import (
+    ProcessCancelledError,
+    ProcessExecutionError,
+    ProcessInactivityError,
+    ProcessResult,
+)
 from app.platforms.base import VideoDescriptor
 
 
@@ -189,6 +194,69 @@ def test_downloader_rejects_success_without_output_file(tmp_path: Path) -> None:
 
     with pytest.raises(MediaDownloadError, match="reported success.*missing"):
         downloader.download(make_video())
+
+
+def test_downloader_uses_bounded_resumable_network_options(tmp_path: Path) -> None:
+    runner = RecordingRunner()
+    downloader, _ = make_downloader(tmp_path, runner)
+
+    downloader.download(make_video())
+
+    arguments, options = runner.calls[0]
+    for option, value in (
+        ("--socket-timeout", "15"),
+        ("--retries", "3"),
+        ("--fragment-retries", "3"),
+    ):
+        assert arguments[arguments.index(option) + 1] == value
+    assert "--newline" in arguments
+    assert "--progress" in arguments
+    assert options["timeout_seconds"] == 7200.0
+    assert options["inactivity_timeout_seconds"] == 120.0
+
+
+def test_downloader_restarts_inactive_process_and_preserves_partial_file(
+    tmp_path: Path,
+) -> None:
+    class RecoveringRunner(RecordingRunner):
+        def run(self, arguments: Sequence[str], **options: object) -> ProcessResult:
+            call_arguments = list(arguments)
+            self.calls.append((call_arguments, options))
+            output = Path(call_arguments[call_arguments.index("--output") + 1])
+            part = output.with_name(f"{output.name}.part")
+            if len(self.calls) < 3:
+                part.parent.mkdir(parents=True, exist_ok=True)
+                part.write_bytes(part.read_bytes() + b"partial" if part.exists() else b"partial")
+                raise ProcessInactivityError(str(options["stage"]), 120.0)
+            assert part.read_bytes() == b"partialpartial"
+            output.write_bytes(b"downloaded media")
+            return ProcessResult("", "", 0)
+
+    runner = RecoveringRunner()
+    downloader, _ = make_downloader(tmp_path, runner)
+
+    artifact = downloader.download(make_video())
+
+    assert artifact.size_bytes == len(b"downloaded media")
+    assert len(runner.calls) == 3
+
+
+def test_downloader_fails_safely_after_three_inactive_attempts(tmp_path: Path) -> None:
+    class InactiveRunner(RecordingRunner):
+        def run(self, arguments: Sequence[str], **options: object) -> ProcessResult:
+            self.calls.append((list(arguments), options))
+            raise ProcessInactivityError(str(options["stage"]), 120.0)
+
+    runner = InactiveRunner()
+    downloader, _ = make_downloader(tmp_path, runner)
+
+    with pytest.raises(
+        MediaDownloadError,
+        match="^视频下载连续 3 次无数据，请检查网络、登录状态或 Cookie 后重试$",
+    ):
+        downloader.download(make_video())
+
+    assert len(runner.calls) == 3
 
 
 def test_same_video_downloads_only_once_when_called_concurrently(tmp_path: Path) -> None:

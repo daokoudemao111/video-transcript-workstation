@@ -34,6 +34,9 @@ class FakeSessionManager:
         self.check_calls.append(platform)
         return self.states[platform]
 
+    def check_message(self, platform: Platform) -> str:
+        return f"{platform.value} 安全检查原因"
+
     def start_qr_login(self, platform: Platform) -> QRLoginResult:
         self.states[platform] = SessionStatus.LOGGING_IN
         return QRLoginResult(
@@ -141,7 +144,11 @@ def test_login_and_check_delegate_to_platform_session_manager(tmp_path: Path) ->
     assert login.status_code == 202
     assert login.json() == {"platform": "bilibili", "status": "logging_in"}
     assert check.status_code == 200
-    assert check.json() == {"platform": "bilibili", "status": "logging_in"}
+    assert check.json() == {
+        "platform": "bilibili",
+        "status": "logging_in",
+        "message": "bilibili 安全检查原因",
+    }
     assert manager.login_calls == [Platform.BILIBILI]
     assert manager.check_calls == [Platform.BILIBILI]
 

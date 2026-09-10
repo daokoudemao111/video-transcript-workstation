@@ -198,7 +198,7 @@ def test_logout_removes_only_selected_platform_session(tmp_path: Path) -> None:
     manager.close()
 
 
-def test_restarted_manager_reports_saved_login_without_opening_browser(tmp_path: Path) -> None:
+def test_restarted_manager_checks_saved_cookie_online(tmp_path: Path) -> None:
     cookie_path = tmp_path / "browsers" / "bilibili" / "cookies.json"
     cookie_path.parent.mkdir(parents=True)
     cookie_path.write_text(
@@ -208,10 +208,77 @@ def test_restarted_manager_reports_saved_login_without_opening_browser(tmp_path:
     backend = FakeBrowserBackend()
     manager = PlatformSessionManager(tmp_path, backend=backend)
 
-    assert manager.status(Platform.BILIBILI) is SessionStatus.LOGGED_IN
-    assert manager.check(Platform.BILIBILI) is SessionStatus.LOGGED_IN
-    assert backend.opened == []
+    assert manager.status(Platform.BILIBILI).value == 'cached'
+    assert manager.check(Platform.BILIBILI) is SessionStatus.LOGGED_OUT
+    assert len(backend.opened) == 1
+    assert not cookie_path.exists()
     manager.close()
+
+
+def test_online_check_failure_preserves_saved_cookie(tmp_path: Path) -> None:
+    class OfflineBackend(FakeBrowserBackend):
+        def verify_login(self, platform, url):
+            raise TimeoutError('network unavailable')
+    cookie_path = tmp_path / 'browsers' / 'douyin' / 'cookies.json'
+    cookie_path.parent.mkdir(parents=True)
+    cookie_path.write_text('[{"name":"sessionid","value":"keep-me"}]')
+    manager = PlatformSessionManager(tmp_path, backend=OfflineBackend())
+    try:
+        assert manager.check(Platform.DOUYIN).value == 'cached'
+        assert 'keep-me' in cookie_path.read_text()
+    finally:
+        manager.close()
+
+
+def test_online_check_exposes_safe_reason_without_exception_details(tmp_path: Path) -> None:
+    class OfflineBackend(FakeBrowserBackend):
+        def verify_login(self, platform, url):
+            raise TimeoutError('private host and cookie details')
+    cookie_path = tmp_path / 'browsers' / 'douyin' / 'cookies.json'
+    cookie_path.parent.mkdir(parents=True)
+    cookie_path.write_text('[{"name":"sessionid","value":"keep-me"}]')
+    manager = PlatformSessionManager(tmp_path, backend=OfflineBackend())
+    try:
+        assert manager.check(Platform.DOUYIN) is SessionStatus.CACHED
+        message = manager.check_message(Platform.DOUYIN)
+        assert message == '抖音页面连接超时，无法在线确认；已保留登录信息'
+        assert 'private' not in message
+        assert 'cookie' not in message.lower()
+    finally:
+        manager.close()
+
+
+def test_bilibili_online_check_does_not_show_douyin_label(tmp_path: Path) -> None:
+    class OfflineBackend(FakeBrowserBackend):
+        def verify_login(self, platform, url):
+            raise TimeoutError('unavailable')
+    cookie_path = tmp_path / 'browsers' / 'bilibili' / 'cookies.json'
+    cookie_path.parent.mkdir(parents=True)
+    cookie_path.write_text('[{"name":"SESSDATA","value":"keep-me"}]')
+    manager = PlatformSessionManager(tmp_path, backend=OfflineBackend())
+    try:
+        assert manager.check(Platform.BILIBILI) is SessionStatus.CACHED
+        assert manager.check_message(Platform.BILIBILI).startswith('B站页面连接超时')
+    finally:
+        manager.close()
+
+
+def test_browser_start_failure_has_distinct_safe_message(tmp_path: Path) -> None:
+    class BrokenBrowser(FakeBrowserBackend):
+        def open_background(self, platform, user_data_dir, login_url):
+            raise RuntimeError('C:/private/browser profile failed')
+    cookie_path = tmp_path / 'browsers' / 'douyin' / 'cookies.json'
+    cookie_path.parent.mkdir(parents=True)
+    cookie_path.write_text('[{"name":"sessionid","value":"keep-me"}]')
+    manager = PlatformSessionManager(tmp_path, backend=BrokenBrowser())
+    try:
+        assert manager.check(Platform.DOUYIN) is SessionStatus.CACHED
+        assert manager.check_message(Platform.DOUYIN) == (
+            '无法启动抖音登录检查浏览器；已保留登录信息'
+        )
+        assert 'private' not in manager.check_message(Platform.DOUYIN)
+    finally:
+        manager.close()
 
 
 def test_collection_page_uses_background_session_then_closes_it(tmp_path: Path) -> None:

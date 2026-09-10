@@ -6,7 +6,12 @@ from typing import Self
 
 import httpx
 import pytest
-from app.media.process import ProcessCancelledError, ProcessExecutionError, ProcessResult
+from app.media.process import (
+    ProcessCancelledError,
+    ProcessExecutionError,
+    ProcessResult,
+    ProcessTimeoutError,
+)
 from app.platforms.errors import (
     PlatformResponseError,
     ResolverFailure,
@@ -26,6 +31,60 @@ def public_dns(_host: str) -> Iterable[str]:
     return ["8.8.8.8"]
 
 
+def test_download_snapshot_reuses_metadata_and_cookie_snapshot(tmp_path: Path) -> None:
+    runner = RecordingRunner()
+    resolver = make_resolver(tmp_path, runner)
+    resolver._cookie_provider = lambda _url: ({'name': 'sessionid', 'value': 'original'},)
+    url = 'https://www.douyin.com/video/7679827228313537802'
+    resolver.extract(url)
+    runner.error = AssertionError('must not extract twice')
+    resolver._cookie_provider = lambda _url: ({'name': 'sessionid', 'value': 'changed'},)
+    snapshot = resolver.download_snapshot(url)
+    assert snapshot.payload['id'] == 'BV1'
+    assert snapshot.cookies[0]['value'] == 'original'
+    with pytest.raises(ResolverFailure):
+        resolver.download_snapshot(url, refresh=True)
+
+
+def test_snapshot_expires_and_returned_payload_is_independent(tmp_path: Path, monkeypatch) -> None:
+    now = [10.0]
+    monkeypatch.setattr('app.platforms.runtime.time.monotonic', lambda: now[0])
+    runner = RecordingRunner()
+    resolver = make_resolver(tmp_path, runner)
+    url = 'https://www.douyin.com/video/12345678'
+    first = resolver.download_snapshot(url)
+    first.payload['title'] = 'mutated'
+    assert resolver.download_snapshot(url).payload['title'] == '标题'
+    now[0] += 60
+    runner.stdout = '{"id":"new","title":"new"}'
+    assert resolver.download_snapshot(url).payload['id'] == 'new'
+
+
+def test_snapshot_is_not_shared_across_threads(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    runner = RecordingRunner()
+    resolver = make_resolver(tmp_path, runner)
+    url = 'https://www.douyin.com/video/12345678'
+    resolver.extract(url)
+    runner.stdout = '{"id":"other","title":"other"}'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(resolver.download_snapshot, url).result().payload['id'] == 'other'
+    assert resolver.download_snapshot(url).payload['id'] == 'BV1'
+
+
+@pytest.mark.parametrize('stderr,code', [
+    ('HTTP Error 403: Forbidden; Fresh cookies (not necessarily logged in) are needed', 'session_refresh'),
+    ('HTTP Error 403: Forbidden', 'access_denied'),
+    ('Fresh cookies are needed', 'session_refresh'),
+    ('HTTP Error 403: CAPTCHA verification', 'verification_required'),
+])
+def test_cookie_hints_do_not_falsely_report_logged_out(tmp_path: Path, stderr: str, code: str) -> None:
+    resolver = make_resolver(tmp_path, RecordingRunner(error=ProcessExecutionError('metadata', 1, stderr)))
+    with pytest.raises(ResolverFailure) as captured:
+        resolver.extract('https://www.douyin.com/video/7679827228313537802')
+    assert captured.value.code == code
+
+
 class RecordingRunner:
     def __init__(
         self,
@@ -38,6 +97,7 @@ class RecordingRunner:
         self.arguments: list[str] = []
         self.sensitive_values: Sequence[str] = ()
         self.cancel_requested: object = None
+        self.timeout_seconds: float | None = None
 
     def run(
         self,
@@ -47,11 +107,13 @@ class RecordingRunner:
         cancel_requested: object = None,
         sensitive_values: Sequence[str] = (),
         cwd: Path | None = None,
+        timeout_seconds: float | None = None,
     ) -> ProcessResult:
         del stage, cwd
         self.arguments = list(arguments)
         self.sensitive_values = sensitive_values
         self.cancel_requested = cancel_requested
+        self.timeout_seconds = timeout_seconds
         if self.error is not None:
             raise self.error
         return ProcessResult(self.stdout, "", 0)
@@ -73,8 +135,7 @@ def test_metadata_resolver_uses_json_without_downloading(tmp_path: Path) -> None
     payload = resolver.extract(url)
 
     assert payload["id"] == "BV1"
-    assert runner.arguments[1:5] == [
-        "--no-config",
+    assert runner.arguments[8:11] == [
         "--skip-download",
         "--no-playlist",
         "--dump-single-json",
@@ -95,6 +156,39 @@ def test_metadata_resolver_forwards_cancellation_callback(tmp_path: Path) -> Non
     )
 
     assert runner.cancel_requested is cancel_requested
+
+
+def test_metadata_resolver_uses_bounded_network_retries_and_deadline(
+    tmp_path: Path,
+) -> None:
+    runner = RecordingRunner()
+    resolver = make_resolver(tmp_path, runner)
+
+    resolver.extract("https://www.bilibili.com/video/BV1xx411c7mD")
+
+    assert runner.timeout_seconds == 90.0
+    assert runner.arguments[1:8] == [
+        "--no-config",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        "2",
+        "--extractor-retries",
+        "2",
+    ]
+
+
+def test_metadata_resolver_classifies_process_timeout(tmp_path: Path) -> None:
+    resolver = make_resolver(
+        tmp_path,
+        RecordingRunner(error=ProcessTimeoutError("resolve metadata", 90.0)),
+    )
+
+    with pytest.raises(ResolverFailure) as captured:
+        resolver.extract("https://www.bilibili.com/video/BV1xx411c7mD")
+
+    assert captured.value.code == "timeout"
+    assert "BV1xx411c7mD" not in str(captured.value)
 
 
 def test_metadata_resolver_rejects_malformed_json(tmp_path: Path) -> None:
@@ -123,7 +217,7 @@ def test_metadata_resolver_preserves_process_cancellation(tmp_path: Path) -> Non
         ("Please complete CAPTCHA verification", "verification_required"),
         ("HTTP Error 429: Too Many Requests", "rate_limited"),
         ("HTTP Error 404: video unavailable", "not_found"),
-        ("HTTP Error 403: private video", "access_denied"),
+        ("HTTP Error 403: private video", "not_found"),
         ("unexpected resolver crash cookie=secret", "response"),
     ],
 )
