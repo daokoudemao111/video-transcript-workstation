@@ -47,6 +47,7 @@
 - Git 标签：`v0.1.1`
 - GitHub Release 标题：`0.1.1`
 - 正式安装包：`视频文字稿工作台-0.1.1-x64.exe`
+- GitHub 下载资产：`video-transcript-workstation-0.1.1-x64.exe`（GitHub 会剥除中文资产名前缀，因此线上使用稳定的 ASCII 名称）
 
 标签应指向通过全部发布验证后的 `main` 提交。发布前先获取远程状态，确认远程不存在冲突的 `v0.1.1` 标签或 Release，也没有意外的远程分支分叉。
 

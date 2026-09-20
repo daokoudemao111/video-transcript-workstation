@@ -12,7 +12,7 @@
 
 ## 下载
 
-请下载 `视频文字稿工作台-0.1.1-x64.exe`。
+请下载 `video-transcript-workstation-0.1.1-x64.exe`。
 
 ## 说明
 

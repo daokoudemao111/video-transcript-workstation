@@ -12,6 +12,7 @@
 
 - 发布版本固定为 `0.1.1`，Git 标签固定为 `v0.1.1`。
 - 正式安装包名称固定为 `视频文字稿工作台-0.1.1-x64.exe`。
+- GitHub 线上资产名称固定为 `video-transcript-workstation-0.1.1-x64.exe`，避免 GitHub 剥除中文前缀后形成不完整名称。
 - GitHub Release 标题固定为 `0.1.1`。
 - Release 只手动上传一个 Windows x64 安装包；GitHub 自动源代码归档不受影响。
 - 不上传 `.blockmap`、`builder-debug.yml`、截图、日志或其他调试文件。
@@ -361,7 +362,14 @@ Run:
 gh release create v0.1.1 '.runtime\build\release\视频文字稿工作台-0.1.1-x64.exe' --title '0.1.1' --notes-file 'docs\technical-reference\2026-09-20-github-release-0.1.1\release-notes.md' --draft --verify-tag
 ```
 
-Expected: 创建草稿成功，手动上传资产只有 `视频文字稿工作台-0.1.1-x64.exe`。
+GitHub 上传完成后读取资产 ID，并将线上名称规范化：
+
+```powershell
+$assetId = gh release view v0.1.1 --json assets --jq '.assets[0].id'
+gh api --method PATCH "repos/daokoudemao111/video-transcript-workstation/releases/assets/$assetId" -f name='video-transcript-workstation-0.1.1-x64.exe'
+```
+
+Expected: 创建草稿成功，手动上传资产只有 `video-transcript-workstation-0.1.1-x64.exe`；资产内容和 SHA256 不变。
 
 - [ ] **Step 6: 核对草稿 Release**
 
