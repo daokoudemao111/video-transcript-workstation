@@ -24,7 +24,7 @@ def test_health_reports_local_runtime_without_secrets(tmp_path) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert body["version"] == "0.1.0"
+    assert body["version"] == "0.1.1"
     assert body["database"] == "not-initialized"
     assert body["runtime_root"] == str(tmp_path / ".runtime")
     assert "api_key" not in response.text.lower()
