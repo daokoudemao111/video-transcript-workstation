@@ -19,3 +19,11 @@
 首次在隔离工作树构建时，安装包自检发现 `resources/tools/ffmpeg.exe` 缺失。原因是 `packaging/tools/` 属于本机打包资源并被 `.gitignore` 排除，创建 Git 工作树时不会自动出现。发布工作树链接主项目已有的 `packaging/tools/` 后重新完整构建；第二次构建日志确认 `ffmpeg.exe`、`ffprobe.exe` 和 `yt-dlp.exe` 均进入安装目录，随后自检通过。本记录中的文件大小与 SHA256 只对应第二次完整构建。
 
 GitHub 上传时自动剥除了中文资产名前缀，初始线上名称变成 `-0.1.1-x64.exe`。草稿发布阶段通过 GitHub API 将线上名称规范化为 `video-transcript-workstation-0.1.1-x64.exe`；资产 ID、大小和 SHA256 均未变化。
+
+## GitHub 发布结果
+
+- 标签：`v0.1.1`
+- 标签提交：`a87d89b30d8241f2497317cbb96c92b763cbaf87`
+- Release：`https://github.com/daokoudemao111/video-transcript-workstation/releases/tag/v0.1.1`
+- 手动上传资产数量：1
+- Release 状态：已正式发布，非草稿，非预发布
