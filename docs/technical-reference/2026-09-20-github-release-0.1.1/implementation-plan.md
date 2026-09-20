@@ -130,11 +130,11 @@ git commit -m "chore: bump backend version to 0.1.1"
 Run:
 
 ```powershell
-$desktop = Get-Content -Raw desktop/package.json | ConvertFrom-Json
-$desktopLock = Get-Content -Raw desktop/package-lock.json | ConvertFrom-Json
-$frontend = Get-Content -Raw frontend/package.json | ConvertFrom-Json
-$frontendLock = Get-Content -Raw frontend/package-lock.json | ConvertFrom-Json
-@($desktop.version, $desktopLock.version, $desktopLock.packages.''.version, $frontend.version, $frontendLock.version, $frontendLock.packages.''.version) | ForEach-Object { if ($_ -ne '0.1.1') { throw "version mismatch: $_" } }
+$desktop = Get-Content -Raw desktop/package.json | ConvertFrom-Json -AsHashtable
+$desktopLock = Get-Content -Raw desktop/package-lock.json | ConvertFrom-Json -AsHashtable
+$frontend = Get-Content -Raw frontend/package.json | ConvertFrom-Json -AsHashtable
+$frontendLock = Get-Content -Raw frontend/package-lock.json | ConvertFrom-Json -AsHashtable
+@($desktop.version, $desktopLock.version, $desktopLock.packages[''].version, $frontend.version, $frontendLock.version, $frontendLock.packages[''].version) | ForEach-Object { if ($_ -ne '0.1.1') { throw "version mismatch: $_" } }
 rg -n '视频文字稿工作台-0\.1\.0-x64\.exe' README.md
 ```
 

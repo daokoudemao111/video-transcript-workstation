@@ -1,6 +1,6 @@
 {
   "name": "video-transcript-workstation-desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "抖音和 B 站视频转中文文字稿的本机桌面工作台",
   "author": "Video Transcript Workstation",
   "private": true,

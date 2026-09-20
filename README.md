@@ -17,7 +17,7 @@
 当前构建产物位于：
 
 ```text
-.runtime\build\release\视频文字稿工作台-0.1.0-x64.exe
+.runtime\build\release\视频文字稿工作台-0.1.1-x64.exe
 ```
 
 构建命令：
